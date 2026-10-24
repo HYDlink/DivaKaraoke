@@ -51,6 +51,8 @@ struct CharacterRubyGeometry {
 struct CharacterLineTiming {
     // 只有整行数据完整通过校验才启用。
     bool timed = false;
+    // 只记录显示行尾约束，不将它视为已验证的音频终点。
+    bool displayTail = false;
     // 正文和注音各自的时间数据。
     std::vector<CharacterTimingSpan> spans;
     std::vector<CharacterRubyTiming> rubies;
@@ -102,7 +104,7 @@ inline bool IsCharacterTimingBoundary(const std::wstring& text, size_t position)
 // 只允许明确无声标点和空白不参与正文计时，其余字符必须被跨度覆盖。
 inline bool IsCharacterTimingDecoration(wchar_t ch) {
     return ch == L' ' || ch == L'\t' || ch == L'\n' || ch == L'\r' || ch == 0x3000
-        || std::wstring(L"、。！？!?…‥・「」『』（）()［］[]\"“”‘’,.：:;；〜～").find(ch) != std::wstring::npos;
+        || std::wstring(L"、。！？!?…‥・･「」『』（）()［］[]\"“”‘’,.，：:;；〜～―♪♫♬♡♥☆★").find(ch) != std::wstring::npos;
 }
 
 // 计算实际SRT/Ruby文件SHA-256，使用系统CNG且仅在加载阶段执行。
@@ -138,7 +140,7 @@ bool ReadCharacterTiming(std::istream& input, int pvId, std::vector<Line>& lines
     const std::string& srtHash, const std::string& rubyHash) {
     std::vector<CharacterLineTiming> parsed(lines.size());
     size_t current = 0, records = 0, bytes = 0;
-    bool metadata = false;
+    bool metadata = false, allowDisplayTail = false;
     std::string record;
     try {
         while (std::getline(input, record)) {
@@ -155,10 +157,11 @@ bool ReadCharacterTiming(std::istream& input, int pvId, std::vector<Line>& lines
                 begin = tab + 1;
             }
             if (!metadata) {
-                if (fields.size() != 8 || fields[0] != "META" || fields[1] != "1" || fields[4] != "ms" || fields[5] != "utf16"
+                if (fields.size() != 8 || fields[0] != "META" || (fields[1] != "1" && fields[1] != "2") || fields[4] != "ms" || fields[5] != "utf16"
                     || ParseCharacterTimingInteger(fields[2]) != pvId || ParseCharacterTimingInteger(fields[3]) != lines.size()
                     || srtHash.size() != 64 || rubyHash.size() != 64 || fields[6] != srtHash || fields[7] != rubyHash) return false;
                 metadata = true;
+                allowDisplayTail = fields[1] == "2";
                 continue;
             }
             if (fields.size() < 2) return false;
@@ -188,7 +191,8 @@ bool ReadCharacterTiming(std::istream& input, int pvId, std::vector<Line>& lines
                 timing.spans.push_back(span);
             } else if (fields[0] == "STEP") {
                 if (fields.size() != 10 || timing.spans.empty() || ParseCharacterTimingInteger(fields[2]) != timing.spans.size()
-                    || fields[9] != "mouth_proxy") return false;
+                    || (fields[9] != "mouth_proxy" && !(allowDisplayTail && fields[9] == "display_end_proxy"))) return false;
+                timing.displayTail |= fields[9] == "display_end_proxy";
                 auto& steps = timing.spans.back().steps;
                 if (ParseCharacterTimingInteger(fields[3]) != steps.size() + 1 || steps.size() >= 4096) return false;
                 CharacterTimingStep step{ ParseCharacterTimingInteger(fields[4]), ParseCharacterTimingInteger(fields[5]),
@@ -199,7 +203,9 @@ bool ReadCharacterTiming(std::istream& input, int pvId, std::vector<Line>& lines
                     || (steps.empty() && step.from != 0)) return false;
                 steps.push_back(step);
             } else if (fields[0] == "RUBY") {
-                if (fields.size() != 8 || fields[7] != "mouth_proxy" || timing.rubies.size() >= 16384) return false;
+                if (fields.size() != 8 || (fields[7] != "mouth_proxy" && !(allowDisplayTail && fields[7] == "display_end_proxy"))
+                    || timing.rubies.size() >= 16384) return false;
+                timing.displayTail |= fields[7] == "display_end_proxy";
                 const size_t id = ParseCharacterTimingInteger(fields[2]);
                 if (!id || id > line.rubySpans.size()) return false;
                 CharacterRubyTiming ruby{ id - 1, (size_t)ParseCharacterTimingInteger(fields[3]), (size_t)ParseCharacterTimingInteger(fields[4]),

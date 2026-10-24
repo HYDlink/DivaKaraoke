@@ -265,6 +265,16 @@ float GetCharacterTimingWipeProgress(const LyricLine& line, long time, float lin
     return (std::max)(0.0f, (std::min)(1.0f, x / lineWidth));
 }
 
+// 在设置面板明确每条轨道当前使用的推进方式，避免把全曲可用行数误读为连续覆盖。
+const char* CharacterTimingModeText(const LyricLine& line, bool enabled) {
+    if (!enabled) return u8"整句渐变（逐字关闭）";
+    if (!line.characterTiming.timed) return u8"整句渐变（未匹配）";
+    if (line.characterTiming.displayTail) return u8"逐字/词组（行尾随显示）";
+    for (const auto& span : line.characterTiming.spans)
+        if (span.granularity == "group") return u8"逐字/词组";
+    return u8"逐字";
+}
+
 // Ruby独立按每个假名的时段裁剪，复用原词组排版及完整配色。
 void DrawCharacterTimedRuby(ImDrawList* list, ImFont* font, const ImVec2& position, const LyricLine& line,
     const KtvTextStyle& before, const KtvTextStyle& after, long time) {
@@ -1008,6 +1018,18 @@ void LyricManager::OnImGUI() {
             size_t timedLines = 0;
             for (const auto& row : lyricTimeline) timedLines += row.characterTiming.timed ? 1 : 0;
             ImGui::Text(u8"当前曲目字级可用：%zu/%zu行", timedLines, lyricTimeline.size());
+            ImGui::TextWrapped(u8"可用行分散于全曲，包含词组代理；不代表前若干句连续可用。");
+            const long now = CurrentTimestampMs();
+            const auto& layouts = GetRenderLayouts();
+            for (int lane = 0; lane < 2; ++lane) {
+                size_t visible = lyricTimeline.size();
+                for (size_t i = 0; i < lyricTimeline.size(); ++i)
+                    if (layouts[i].lane == lane && GetLyricFadeOpacity(now, layouts[i].fadeInStartMs,
+                        lyricTimeline[i].endMs, layouts[i].nextSameLaneStartMs) > 0) visible = i;
+                if (visible < lyricTimeline.size())
+                    ImGui::Text(u8"%s：第%zu句 · %s", lane == 0 ? u8"上轨" : u8"下轨", visible+1,
+                        CharacterTimingModeText(lyricTimeline[visible], characterTimingEnabled && ktvWipeEnabled));
+            }
             ImGui::TextWrapped(u8"真实发声精度未验证；未解行保持整句渐变。");
         }
 		ImGui::Checkbox("Show fixed KTV layout preview (no PV required)", &ktvPreviewEnabled);

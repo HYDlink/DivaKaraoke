@@ -175,3 +175,7 @@ ObsPvSession::IsEndState统一识别GameResultTask及既有加载/退出状态�
 LyricLine独立持有CharacterLineTiming；CNG在加载阶段核对实际SRT/Ruby SHA-256及完整行合同，临时解析全部成功才提交。正文跨度和Ruby单元几何随既有缓存失效一起更新，每帧只用游戏时钟求分段进度；默认关闭的characterTimingEnabled可在Lyric面板启用，整句回退和行歌手配色独立。无新Hook、音频模型或运行时资产解析。
 
 export_lyrics新增显式timing-pv-id与rebuild-timing-only，manifest v4可选纳入时间两件套；旧清单兼容，Ruby/歌手重建会重算已启用时间依赖。协议见CHARACTER_TIMING_FORMAT.md，实验验收见CHARACTER_TIMING_USAGE.md。
+
+### 未部署实验结构：06:00续研入口
+
+工作区新增learn_mouth_profiles从已有成功缓存学习跨PV候选，逐曲指纹与分曲复核写入cache/mouth-profiles.json，生成器按同目录配置使用映射。全库显式timing-all与allow-group-proxy生成候选，非元音/重复元音用保留全部路径的动态规划合组；v2旁路增加display_end_proxy，只表示显示行尾完成，加载器兼容v1。设置面板新增上下轨实际句号及推进模式。当前未完成全库生产加载复测、统一构建和部署，详细验证缺口见OVERNIGHT_CHARACTER_TIMING.md；不得用本节实验结构改写既有已部署状态。

@@ -5,6 +5,9 @@ from __future__ import annotations
 import hashlib
 from pathlib import Path
 
+# 合同允许不计时的无声装饰；普通汉字/假名/数字不得通过此表绕过覆盖检查。
+DECORATIONS = set(" \t\n\r　、。！？!?…‥・･「」『』（）()［］[]\"“”‘’,.，：:;；〜～―♪♫♬♡♥☆★")
+
 
 def checksum(path: Path) -> str:
     """计算绑定文件的SHA-256，不对换行或正文做隐式规范化。"""
@@ -45,7 +48,7 @@ def milliseconds(raw_time: int) -> int:
 
 def serialize(document: dict) -> str:
     """将完整行合同及已编译的正文/Ruby推进段写成时间旁路v1。"""
-    records = [["META", 1, document["pv_id"], len(document["lines"]), "ms", "utf16",
+    records = [["META", document["schema_version"], document["pv_id"], len(document["lines"]), "ms", "utf16",
                 document["srt_sha256"], document["ruby_sha256"]]]
     for row in document["lines"]:
         number = row["line"]

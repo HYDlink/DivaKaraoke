@@ -58,8 +58,12 @@ def arguments() -> argparse.Namespace:
     parser.add_argument("--rebuild-timing-only", action="store_true", help="仅重建显式选择曲目的字级时间。")
     # 字级选择参数：首轮用显式PVID验证，不自动扫描全曲库。
     parser.add_argument("--timing-pv-id", type=int, action="append", help="启用字级生成的PVID，可重复指定。")
+    # 全曲库参数：仅处理成功清单中的既有缓存，不扫描或重新提取游戏资产。
+    parser.add_argument("--timing-all", action="store_true", help="明确选择成功缓存中的全部PV进行字级生成。")
     # 实验发布参数：动画时段尚未经过音频校准，需明确启用才发布逐字时间。
     parser.add_argument("--allow-mouth-proxy", action="store_true", help="允许发布实验口型代理时间，不代表真实发声精度已验证。")
+    # 词组代理参数：仅允许带证据的非元音合组，不伪造组内每字时间。
+    parser.add_argument("--allow-group-proxy", action="store_true", help="允许非元音与相邻字合组，并在审计中区分词组精度。")
     # 人工歌手修订目录参数：默认使用输出目录下manual-singers，文件不进入自动缓存替换。
     parser.add_argument("--manual-singers-dir", type=Path, help="可选人工歌手修订目录；默认输出目录/manual-singers。")
     parser.add_argument("--janome-path", type=Path, default=ROOT / "tools/furigana_runtime", help="已有 Janome 离线运行库路径。")
@@ -70,8 +74,8 @@ def arguments() -> argparse.Namespace:
         parser.error("--install-only 必须提供 --install-dir。")
     if sum((result.install_only, result.rebuild_ruby_only, result.rebuild_singers_only, result.rebuild_timing_only)) > 1:
         parser.error("安装、注音、歌手和逐字重建模式不可同时使用。")
-    if result.rebuild_timing_only and not result.timing_pv_id:
-        parser.error("仅重建逐字时间时需要 --timing-pv-id。")
+    if result.rebuild_timing_only and not result.timing_pv_id and not result.timing_all:
+        parser.error("仅重建逐字时间时需要 --timing-pv-id 或 --timing-all。")
     if result.timing_pv_id and any(value < 0 for value in result.timing_pv_id):
         parser.error("字级PVID不能为负数。")
     return result
@@ -369,7 +373,8 @@ def build(args: argparse.Namespace, sources: list[dict], work: Path) -> Path:
     write_json(publish / "export-manifest.json", {"schema_version": 1, "entries": entries, "replaced": replacements})
     generate_ruby_cache(publish, args.janome_path)
     generate_singer_cache(publish, args.manual_singers_dir)
-    generate_timing_cache(publish, getattr(args, "timing_pv_id", None), getattr(args, "allow_mouth_proxy", False))
+    generate_timing_cache(publish, getattr(args, "timing_pv_id", None), getattr(args, "allow_mouth_proxy", False),
+                          getattr(args, "allow_group_proxy", False), getattr(args, "timing_all", False))
     return publish
 
 
@@ -446,12 +451,15 @@ def generate_singer_cache(publish: Path, manual_dir: Path) -> dict:
     return summary
 
 
-def generate_timing_cache(publish: Path, pv_ids: list[int] | None, allow_proxy: bool = False) -> dict:
+def generate_timing_cache(publish: Path, pv_ids: list[int] | None, allow_proxy: bool = False,
+                          allow_group: bool = False, all_pvs: bool = False) -> dict:
     """按显式选择及已有启用状态重建字级旁路，依赖变化时不沿用旧时间文件。"""
     from build_character_timeline import build as build_timing
     document = json.loads((publish / "export-manifest.json").read_text(encoding="utf-8"))
     selected = set(pv_ids or []) | {int(entry["pv_id"]) for entry in document["entries"] if entry.get("timing", {}).get("status") == "generated"}
     available = {int(entry["pv_id"]) for entry in document["entries"]}
+    if all_pvs:
+        selected |= available
     if selected - available:
         raise ValueError(f"字级PVID不在成功缓存中：{sorted(selected - available)}")
     records = []
@@ -460,15 +468,18 @@ def generate_timing_cache(publish: Path, pv_ids: list[int] | None, allow_proxy: 
             continue
         prefix = f"PV{int(entry['pv_id']):03d}"
         enabled = allow_proxy or entry.get("timing", {}).get("allow_mouth_proxy", False)
-        audit = build_timing(publish / f"{prefix}.json", publish, enabled)
+        grouped = allow_group or entry.get("timing", {}).get("allow_group_proxy", False)
+        audit = build_timing(publish / f"{prefix}.json", publish, enabled, grouped)
         entry["files"] = [item for item in entry["files"] if ".timing." not in item["file"]]
         for suffix in (".timing.tsv", ".timing.audit.json"):
             path = publish / (prefix + suffix)
             entry["files"].append({"file": path.name, "sha256": checksum(path)})
-        entry["timing"] = {"status": "generated", "allow_mouth_proxy": enabled,
+        entry["timing"] = {"status": "generated", "allow_mouth_proxy": enabled, "allow_group_proxy": grouped,
                            "lines": audit["line_count"], "candidate_lines": audit["candidate_lines"],
                            "published_lines": audit["published_lines"], "algorithm": audit["algorithm"]}
         records.append({"pv_id": entry["pv_id"], **entry["timing"]})
+        if len(selected) > 10 and len(records) % 25 == 0:
+            print(f"字级曲库处理进度：{len(records)}/{len(selected)}首。", flush=True)
     if selected:
         document["schema_version"] = 4
         document["timing_generation"] = records
@@ -616,7 +627,8 @@ def main() -> int:
                 generate_ruby_cache(publish, args.janome_path)
             if not args.rebuild_timing_only:
                 generate_singer_cache(publish, args.manual_singers_dir)
-            generate_timing_cache(publish, args.timing_pv_id, args.allow_mouth_proxy)
+            generate_timing_cache(publish, args.timing_pv_id, args.allow_mouth_proxy,
+                                  args.allow_group_proxy, args.timing_all)
             cache = publish_snapshot(publish, args.output_dir)
             print(f"批量旁路补齐完成：{cache}；SRT 与原始时间线未重新提取。")
             if args.install_dir:

@@ -111,12 +111,25 @@ void VerifyCharacterTiming(LyricManager& manager, PvSelector& selector, const st
     std::ifstream file(timingPath, std::ios::binary);
     const std::string original((std::istreambuf_iterator<char>(file)), {});
     const auto srt = root / "lyrics/PV045.srt", ruby = root / "lyrics/PV045.ruby.tsv";
+    // 用同一生产加载器验证取整修复的13行候选，随后恢复已部署12行夹具继续错误回归。
+    const auto corrected = std::filesystem::path("artifacts/v3-character-timing/rounding-fix/PV045.timing.tsv");
+    if (std::filesystem::exists(corrected)) {
+        Require(manager.LoadCharacterTimingSidecar(corrected.wstring(), srt.wstring(), ruby.wstring()), "取整修复候选未通过生产加载");
+        size_t correctedCount = 0;
+        for (const auto& line : manager.lyricTimeline) correctedCount += line.characterTiming.timed;
+        Require(correctedCount == 13 && manager.lyricTimeline[11].characterTiming.timed
+            && !manager.lyricTimeline[9].characterTiming.timed, "取整修复没有只恢复第12行");
+        Require(manager.lyricTimeline[11].characterTiming.spans.back().steps.back().endMs == 80466,
+            "修复候选仍越过SRT行尾");
+        Require(manager.LoadCharacterTimingSidecar(timingPath.wstring(), srt.wstring(), ruby.wstring()), "取整候选测试后未能恢复基线");
+        std::cout << "通过：取整修复13行候选被生产加载器接受，真实跨行第10句仍回退。\n";
+    }
     // 使用多种独立破坏方式，覆盖指纹、版本、重复行、整数、基准单位与时间分数。
     std::vector<std::string> invalid;
     invalid.push_back(original.substr(0, original.find('\n') + 1));
     invalid.push_back(original + "LINE\t1\t16244\t23355\tfallback\t错误\n");
     for (const auto& change : std::vector<std::pair<std::string,std::string>>{
-        {"META\t1\t45", "META\t2\t45"}, {"\tms\tutf16\t", "\tcs\tutf16\t"},
+        {"META\t1\t45", "META\t99\t45"}, {"\tms\tutf16\t", "\tcs\tutf16\t"},
         {"STEP\t1\t1\t1\t16344", "STEP\t1\t1\t1\t999999999999"},
         {"\t0\t1\t3\tmouth_proxy", "\t2\t1\t3\tmouth_proxy"},
         {"\ttimed\t", "\tfallback\t"}, {"mouth_proxy", "unknown_basis"}}) {
@@ -268,6 +281,31 @@ int main(int argc, char** argv) {
         }
         if (std::filesystem::exists("artifacts/v3-character-timing/candidates/PV045.timing.tsv"))
             VerifyCharacterTiming(manager, selector, root);
+        // 逐份调用生产解析器并核对每行状态，全部回退的文件也必须是合法文件。
+        if (argc > 1) {
+            const std::filesystem::path batch(argv[1]);
+            size_t checked = 0, totalTimed = 0;
+            for (const auto& file : std::filesystem::directory_iterator(batch)) {
+                const auto name = file.path().filename().string();
+                const std::string suffix = ".timing.tsv";
+                if (!file.is_regular_file() || name.size() <= suffix.size() || name.substr(name.size()-suffix.size()) != suffix) continue;
+                const auto stem = name.substr(0, name.size()-suffix.size());
+                for (const auto* extension : {".srt", ".ruby.tsv"})
+                    std::filesystem::copy_file(batch/(stem+extension), root/"lyrics"/(stem+extension), std::filesystem::copy_options::overwrite_existing);
+                selector.PVID = std::stoi(stem.substr(2)); manager.OnLyricsBegin();
+                Require(manager.LoadCharacterTimingSidecar(file.path().wstring(), (root/"lyrics"/(stem+".srt")).wstring(),
+                    (root/"lyrics"/(stem+".ruby.tsv")).wstring()), (std::string("曲库字级加载失败：")+stem).c_str());
+                std::ifstream input(file.path()); std::string record; size_t line = 0;
+                while (std::getline(input, record)) if (record.rfind("LINE\t", 0) == 0) {
+                    const bool timed = record.find("\ttimed\t") != std::string::npos;
+                    Require(line < manager.lyricTimeline.size() && manager.lyricTimeline[line].characterTiming.timed == timed,
+                        (std::string("曲库逐行状态不符：")+stem).c_str());
+                    totalTimed += timed; ++line;
+                }
+                Require(line == manager.lyricTimeline.size(), "曲库字级行数不符"); ++checked;
+            }
+            if (checked) std::cout << "通过：生产加载器核对" << checked << "首字级文件及" << totalTimed << "行可用状态。\n";
+        }
         return 0;
     }
     catch (const std::exception& error) {
