@@ -46,7 +46,8 @@ void SaveReplayPixels(ID3D11Texture2D* texture, const std::filesystem::path& pat
 int wmain(int argc, wchar_t** argv) {
     SetConsoleOutputCP(CP_UTF8);
     try {
-        ReplayRequire(argc == 2, "用法：lyric_performance_replay 结果目录");
+        ReplayRequire(argc == 2 || argc == 3, "用法：lyric_performance_replay 结果目录 [PV045字级缓存目录]");
+        const bool characterMode = argc == 3;
         const auto outputRoot = std::filesystem::absolute(argv[1]);
         std::filesystem::create_directories(outputRoot);
         const std::filesystem::path modRoot = L"E:/SteamLibrary/steamapps/common/Hatsune Miku Project DIVA Mega Mix Plus/mods/MMFreeLyrics";
@@ -66,13 +67,21 @@ int wmain(int argc, wchar_t** argv) {
         DivaPlaybackStatus clock{};
         DivaPlaybackStatus2 playing{};
         pvsel = &selector; playbackStatus = &clock; playbackStatus2 = &playing;
-        selector.PVID = 261; playing.isPlaying = 1;
-        lyrics.loadedPvid = 261;
+        selector.PVID = characterMode ? 45 : 261; playing.isPlaying = 1;
+        lyrics.loadedPvid = selector.PVID;
         // 显式置为正在播放；枚举本身保持生产类的原私有可见性。
         lyrics.lyricDisplayStatus = static_cast<decltype(lyrics.lyricDisplayStatus)>(1);
-        ReplayRequire(lyrics.LoadExternalLyrics((modRoot / L"lyrics/PV261.srt").wstring()), "PV261 字幕加载失败");
-        lyrics.LoadRubySidecar((modRoot / L"lyrics/PV261.ruby.tsv").wstring());
-        ReplayRequire(lyrics.lyricTimeline.size() == 38, "PV261 时间线行数异常");
+        const auto cacheRoot = characterMode ? std::filesystem::path(argv[2]) : modRoot / L"lyrics";
+        const auto prefix = characterMode ? L"PV045" : L"PV261";
+        const auto srtPath = cacheRoot / (std::wstring(prefix) + L".srt");
+        const auto rubyPath = cacheRoot / (std::wstring(prefix) + L".ruby.tsv");
+        ReplayRequire(lyrics.LoadExternalLyrics(srtPath.wstring()), "回放字幕加载失败");
+        lyrics.LoadRubySidecar(rubyPath.wstring());
+        if (characterMode) {
+            ReplayRequire(lyrics.LoadCharacterTimingSidecar((cacheRoot / L"PV045.timing.tsv").wstring(), srtPath.wstring(), rubyPath.wstring()), "回放字级时间加载失败");
+            lyrics.characterTimingEnabled = true;
+        }
+        ReplayRequire(lyrics.lyricTimeline.size() == (characterMode ? 24 : 38), "回放时间线行数异常");
         ReplayRequire(SUCCEEDED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, 0, nullptr, 0,
             D3D11_SDK_VERSION, &g_pd3dDevice, nullptr, &g_pd3dDeviceContext)), "硬件 DX11 设备创建失败");
         ImGui_ImplDX11_Init(g_pd3dDevice, g_pd3dDeviceContext);
@@ -103,7 +112,8 @@ int wmain(int argc, wchar_t** argv) {
                 double maximum = 0, sum = 0;
                 int frames = 0, capturedLine = -1;
                 std::vector<long> timestamps;
-                for (long time = 0; time <= 245500; time += 100) timestamps.push_back(time);
+                for (long time = 0; time <= (characterMode ? 24000 : 245500); time += (characterMode ? 20 : 100)) timestamps.push_back(time);
+                if (characterMode) for (long time : { 16600L, 17000L, 17500L, 18400L, 18850L, 19000L, 21000L, 23500L }) timestamps.push_back(time);
                 for (const auto& line : lyrics.lyricTimeline)
                     for (long delta : { -16L, 0L, 16L, 250L, 500L }) timestamps.push_back((std::max)(0L, line.startMs + delta));
                 std::sort(timestamps.begin(), timestamps.end());
@@ -139,7 +149,8 @@ int wmain(int argc, wchar_t** argv) {
                     // 每帧等 GPU 完成放在计时之外，避免无 Present 的回放积压几千帧。
                     g_pd3dDeviceContext->End(completed);
                     while (g_pd3dDeviceContext->GetData(completed, nullptr, 0, 0) == S_FALSE) SwitchToThread();
-                    if (show && (time == 12500 || time == 13300 || time == 20500 || time == 31700))
+                    if (show && (characterMode ? (time == 16600 || time == 17000 || time == 17500 || time == 18400 || time == 18850 || time == 19000 || time == 21000 || time == 23500)
+                        : (time == 12500 || time == 13300 || time == 20500 || time == 31700)))
                         SaveReplayPixels(texture, outputRoot / (std::to_string(height) + "-" + std::to_string(time) + ".rgba"), width, height);
                 }
                 std::cout << "回放完成：高度=" << height << "；显示歌词=" << show << "；帧数=" << frames

@@ -88,6 +88,59 @@ void VerifyRenderCache(LyricManager& manager) {
 }
 
 // 用真实歌词管理器及 SRT/Ruby parser 验证不经过选曲界面的连续切歌。
+// 验证真实导出字级旁路、汉字多音节/空档和错误输入的原子回退。
+void VerifyCharacterTiming(LyricManager& manager, PvSelector& selector, const std::filesystem::path& root) {
+    const auto cache = std::filesystem::path("artifacts/singer-full-export/cache");
+    const auto timingPath = root / "lyrics/PV045.timing.tsv";
+    for (const auto* suffix : { ".srt", ".ruby.tsv" })
+        std::filesystem::copy_file(cache / (std::string("PV045") + suffix), root / "lyrics" / (std::string("PV045") + suffix), std::filesystem::copy_options::overwrite_existing);
+    std::filesystem::copy_file("artifacts/v3-character-timing/candidates/PV045.timing.tsv", timingPath, std::filesystem::copy_options::overwrite_existing);
+    selector.PVID = 45; manager.OnLyricsBegin();
+    size_t count = 0;
+    for (const auto& line : manager.lyricTimeline) count += line.characterTiming.timed;
+    Require(count == 12 && manager.lyricTimeline.size() == 24, "真实PV045字级文件未完整通过生产加载");
+    const auto& span = manager.lyricTimeline.front().characterTiming.spans.front();
+    Require(span.start == 0 && span.length == 1 && span.steps.size() == 3, "頭未保持一个汉字三个读音段");
+    Require(EvaluateCharacterTimingSpan(span, 16000) == 0 && EvaluateCharacterTimingSpan(span, 18000) == 1, "字级首尾钳制错误");
+    const auto& first = span.steps.front();
+    Require(fabs(EvaluateCharacterTimingSpan(span, first.endMs) - 1.0f/3) < 0.0001f, "首个读音结束没有到达字内三分之一");
+    Require(fabs(EvaluateCharacterTimingSpan(span, (first.endMs + span.steps[1].startMs) / 2) - 1.0f/3) < 0.0001f, "字内停顿时进度继续移动");
+    const auto wide = CharacterTimingWide(u8"𠮷あ");
+    Require(wide.size() == 3 && !IsCharacterTimingBoundary(wide, 1) && IsCharacterTimingBoundary(wide, 2), "UTF-16代理项边界校验错误");
+    Require(UnescapeCharacterTimingText("a\\tb\\n\\\\") == "a\tb\n\\", "TSV转义回读错误");
+    std::ifstream file(timingPath, std::ios::binary);
+    const std::string original((std::istreambuf_iterator<char>(file)), {});
+    const auto srt = root / "lyrics/PV045.srt", ruby = root / "lyrics/PV045.ruby.tsv";
+    // 使用多种独立破坏方式，覆盖指纹、版本、重复行、整数、基准单位与时间分数。
+    std::vector<std::string> invalid;
+    invalid.push_back(original.substr(0, original.find('\n') + 1));
+    invalid.push_back(original + "LINE\t1\t16244\t23355\tfallback\t错误\n");
+    for (const auto& change : std::vector<std::pair<std::string,std::string>>{
+        {"META\t1\t45", "META\t2\t45"}, {"\tms\tutf16\t", "\tcs\tutf16\t"},
+        {"STEP\t1\t1\t1\t16344", "STEP\t1\t1\t1\t999999999999"},
+        {"\t0\t1\t3\tmouth_proxy", "\t2\t1\t3\tmouth_proxy"},
+        {"\ttimed\t", "\tfallback\t"}, {"mouth_proxy", "unknown_basis"}}) {
+        auto copy = original; const auto where = copy.find(change.first);
+        Require(where != std::string::npos, "损坏夹具没有命中实际导出字段");
+        copy.replace(where, change.first.size(), change.second); invalid.push_back(copy);
+    }
+    for (const auto& content : invalid) {
+        WriteFixture(timingPath, content);
+        Require(!manager.LoadCharacterTimingSidecar(timingPath.wstring(), srt.wstring(), ruby.wstring()), "损坏字级旁路未被拒绝");
+        for (const auto& line : manager.lyricTimeline) Require(!line.characterTiming.timed, "损坏后残留部分字级数据");
+        Require(manager.lyricTimeline.front().text == u8"頭の中で聞こえる君の声が", "字级错误破坏了SRT正文");
+    }
+    WriteFixture(timingPath, original);
+    WriteFixture(ruby, "# 字形相同也不能绕过文件指纹\n");
+    Require(!manager.LoadCharacterTimingSidecar(timingPath.wstring(), srt.wstring(), ruby.wstring()), "Ruby变更后仍接受旧字级时间");
+    std::filesystem::copy_file(cache / "PV045.ruby.tsv", ruby, std::filesystem::copy_options::overwrite_existing);
+    manager.OnLyricsBegin(); Require(manager.lyricTimeline.front().characterTiming.timed, "重播没有重新绑定字级时间");
+    selector.PVID = 900002; manager.OnLyricsBegin();
+    Require(!manager.lyricTimeline.front().characterTiming.timed, "连播没有清除上一曲字级时间");
+    std::cout << "通过：PV045真实生产加载12行、汉字三音节、停顿/跳转、代理对、转义及损坏回退。\n";
+}
+
+// 用真实管理器执行行级与字级生命周期回归。
 int main(int argc, char** argv) {
     SetConsoleOutputCP(CP_UTF8);
     try {
@@ -213,6 +266,8 @@ int main(int argc, char** argv) {
             Require(checked > 0,"真实批量目录中没有歌手旁路");
             std::cout << "通过：生产C++加载器动态验证" << checked << "首批量歌手旁路与实际SRT。\n";
         }
+        if (std::filesystem::exists("artifacts/v3-character-timing/candidates/PV045.timing.tsv"))
+            VerifyCharacterTiming(manager, selector, root);
         return 0;
     }
     catch (const std::exception& error) {

@@ -45,6 +45,8 @@ public:
 	int ktvPreCueMs;
 	int ktvNativeWipeEstimateMs;
 	bool ktvWipeEnabled;
+    // 实验口型逐字填唱的独立开关，旧配置缺省关闭。
+    bool characterTimingEnabled = false;
 	bool ktvPreviewEnabled;
 	// ImGui Styles
 	float WindowBorderSize;

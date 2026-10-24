@@ -1,14 +1,26 @@
 # 当前状态
 
+## 第三版口型代理逐字实验已部署（2026-10-25）
+
+第二阶段归档已完成：提交`ee5066b445117d1c28954140dd03ec1e1b5a41b5`、标签`release-v2-singer-20261025`，源码bundle验证及安装Mod/依赖/资源包逐文件SHA-256回读通过。归档位于`artifacts/local-snapshots/release-v2-singer-20261025`，保留实际旧DLL/PDB及私人配置；未公开上传。当前开发分支`codex/v3-character-timing`。
+
+第三版首轮实验完成C0/C1与实验C3–C5：离线脚本自动处理PV045全部24行，12行满足严格口型代理条件，12行回退整句渐变；正文汉字/词组的分段推进与Ruby发音单元分别计时。SRT继续管理行显示，歌手旁路继续管理身份；新timing.tsv绑定实际SRT/Ruby哈希，manifest v4成套安装保护。整数毫秒为文件分辨率，原始0.01ms保留于审计；代理终点是下一动画命令，真实发声精度NOT VERIFIED。默认关闭，Ctrl+G→Lyric→「实验逐字填唱（口型时间）」启用。使用与复现见CHARACTER_TIMING_USAGE.md、CHARACTER_TIMING_FORMAT.md。
+
+Python确定性/真实24句/读音特殊边界/歧义保留/安装保护，生产C++加载12/24行及坏文件回退、代理对、重播/连播，既有导出器/歌手/OBS回归通过；生产DX11上下双色、透明合成及1080p/4K回放通过。18.85s与19.00s回放逐像素一致，演唱段画面推进。回放不含游戏/OBS实时负载。
+
+Release/x64构建及独立DLL加载通过，Release现生成匹配PDB。已备份并部署，1115份运行数据与DLL/配套工具哈希核对通过，5份配置保持；DLL SHA-256 `2961E264C40850AC6DEAB9112CE1472AD7D16E14E4E061AC539192ADBAE8287E`。部署记录`artifacts/v3-character-timing/deployment.json`，备份`artifacts/deployment-backups/v3-character-timing-20261025-015303`，补丁包`artifacts/v3-character-timing/DivaLyrics-V3-Experimental.zip`。
+
+用户授权无人值守computer-use实测。已读取computer-use技能及guidance/confirmations/API，用@oai/sky枚举窗口成功；管理器截图先报`FrameArrived timed out: timed out waiting on channel`，重新枚举并绑定后再报`window capture timed out: timed out waiting on channel`。按技能恢复上限停止UI输入，未启动游戏、未改用户锁屏/电源设置，不能归因于显示器或锁屏。详情CHARACTER_TIMING_VALIDATION.md。BUILD / LOGIC / OFFSCREEN RENDER / DEPLOYMENT VERIFIED；IN-GAME VERIFICATION REQUIRED。C2真实起止误差、音频补证及C7其他来源仍待完成，不能把本实验当作第三版最终精确逐字Release。
+
 ## 第二阶段里程碑冻结，随后进入第三版（2026-10-25）
 
-用户确认当前通过角色口型事件推测行级歌手归属、分歌手配色的成果为第二阶段完成里程碑，要求先归档和Git状态提交，含DLL/Mod/资源，再开始第三版全部逐字计划。本次冻结源码、已安装DLL/PDB和用户配置/歌词/字体/歌手资料；DLL与最近已验证构建同为9FD8A1F547259A7A1A59D96BB2591FE8ED08927395A438C0A05A94DEFB8F05CB。归档细节见RELEASE_V2.md，正式校验凭据为对应目录snapshot.json和release-v2.json。历史注音缺标、口型推测边界与OBS实机待办保留。归档完成前不修改第三版生产实现。
+用户确认当前通过角色口型事件推测行级歌手归属、分歌手配色的成果为第二阶段完成里程碑，要求先归档和Git状态提交，含DLL/Mod/资源，再开始第三版全部逐字计划。本次冻结源码、已安装DLL/PDB和用户配置/歌词/字体/歌手资料；DLL与最近已验证构建同为9FD8A1F547259A7A1A59D96BB2591FE8ED08927395A438C0A05A94DEFB8F05CB。归档细节见RELEASE_V2.md，正式校验凭据为对应目录snapshot.json和release-v2.json。历史注音缺标、口型推测边界与OBS实机待办保留。归档已完成，随后进入独立第三版分支。
 
 ## 逐字歌词离线流水线与双层时间方案（2026-10-25）
 
 用户明确以现有完善SRT为基础自动做歌词—口型对齐，要求制作步骤、离线脚本、字级渐变和明确时间精度，同时保留行级歌手/显示职责。已核对生产导出器、SRT/Ruby/歌手加载及裁剪代码，形成[实施方案](CHARACTER_TIMING_PLAN.md)：SRT继续行级主数据，新timing.tsv承载字/可信词组与Ruby发音段，audit.json保留证据；不把逐字拆成SRT cue，不依赖LLM逐句填时间。
 
-方案固定导出/加载整数毫秒，保留DSC原始0.01ms事件；实际边界精度未知，P50≤50ms/P95≤100ms为待测研发目标，另报告覆盖/拒绝及开始结束误差。按C0合同、C1 PV045自动候选、C2真实边界、C3离线视觉、C4加载回归、C5导出安装、C6统一部署、C7来源扩展推进。已记录额外口型/促音/拖腔、终点、编号族、分支/多槽、UTF-16及现有读音缺口的处理边界；未来需要时离线音频补证，当前未选型或实现。**方案完成；生产逐字生成/加载/渲染NOT IMPLEMENTED，实际误差NOT VERIFIED。** 本轮只更新方案与交接，不改代码、歌词或游戏目录。
+方案固定导出/加载整数毫秒，保留DSC原始0.01ms事件；实际边界精度未知，P50≤50ms/P95≤100ms为待测研发目标，另报告覆盖/拒绝及开始结束误差。按C0合同、C1 PV045自动候选、C2真实边界、C3离线视觉、C4加载回归、C5导出安装、C6统一部署、C7来源扩展推进。已记录额外口型/促音/拖腔、终点、编号族、分支/多槽、UTF-16及现有读音缺口的处理边界；未来需要时离线音频补证，当前未选型或实现。该段记录方案阶段；当前实验实现和部署见顶部最新条目。实际发声误差仍NOT VERIFIED。
 
 ## 整句缺注音的安装态排查（2026-10-25）
 

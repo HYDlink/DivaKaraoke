@@ -167,3 +167,11 @@ manual-singers位于cache快照之外，模板初始auto，人工覆盖独立保
 ## OBS 单曲自然结束状态（2026-10-18）
 
 ObsPvSession::IsEndState统一识别GameResultTask及既有加载/退出状态，结果状态清除prepared/active，保留epoch直到下一次准备。既有ChangeGameState Hook按此分类在原游戏函数前发布结束快照、之后发布准备快照；不新增地址或Hook。ObsManager快照变化通过guard配套条件变量唤醒后台，未变化每秒心跳；网络、封装等待与诊断落盘继续只在后台，游戏线程不等待响应。中途暂停与自然结束按状态区分，不根据停钟或isPlaying单独推断。
+
+## 第三版实验字级时间（2026-10-25）
+
+保留SRT/Ruby/行歌手主路径，新增离线build_character_timeline与character_timing_format，生成绝对整数毫秒、UTF-16索引的timing.tsv和证据审计。只对显式PVID及已启用项生成；实验代理时段需allow-mouth-proxy，促音/拨音、序列差异或越界终点保持整行回退。PV045首版12/24行可用，不推断真实发声精度。
+
+LyricLine独立持有CharacterLineTiming；CNG在加载阶段核对实际SRT/Ruby SHA-256及完整行合同，临时解析全部成功才提交。正文跨度和Ruby单元几何随既有缓存失效一起更新，每帧只用游戏时钟求分段进度；默认关闭的characterTimingEnabled可在Lyric面板启用，整句回退和行歌手配色独立。无新Hook、音频模型或运行时资产解析。
+
+export_lyrics新增显式timing-pv-id与rebuild-timing-only，manifest v4可选纳入时间两件套；旧清单兼容，Ruby/歌手重建会重算已启用时间依赖。协议见CHARACTER_TIMING_FORMAT.md，实验验收见CHARACTER_TIMING_USAGE.md。

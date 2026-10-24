@@ -210,6 +210,94 @@ void DrawKtvRubySpans(
 	}
 }
 
+// 随既有行几何失效一起缓存正文跨度与Ruby单元，帧内只求时间和裁剪位置。
+void PrepareCharacterTimingGeometry(const LyricLine& line, ImFont* font, float fontSize) {
+    const auto& timing = line.characterTiming;
+    if (!timing.timed) return;
+    for (const auto& span : timing.spans) {
+        const char* begin = FindKtvUtf8Boundary(line.text.c_str(), span.start);
+        const char* end = FindKtvUtf8Boundary(line.text.c_str(), span.start + span.length);
+        span.left = font->CalcTextSizeA(fontSize, FLT_MAX, 0, line.text.c_str(), begin).x;
+        span.width = font->CalcTextSizeA(fontSize, FLT_MAX, 0, begin, end).x;
+    }
+    timing.rubyGeometry.resize(line.rubySpans.size());
+    for (size_t group = 0; group < line.rubySpans.size(); ++group) {
+        auto& geometry = timing.rubyGeometry[group];
+        const auto& span = line.rubySpans[group];
+        ImVec2 position;
+        if (!GetRubyPosition(font, fontSize, ImVec2(), line.text, span, position, geometry.fontSize, geometry.width)) continue;
+        geometry.x = position.x; geometry.y = position.y;
+        const int count = ImTextCountCharsFromUtf8(span.ruby.c_str(), nullptr);
+        const float natural = font->CalcTextSizeA(geometry.fontSize, FLT_MAX, 0, span.ruby.c_str()).x;
+        std::vector<float> boundaries(1, 0);
+        std::vector<size_t> utf16(1, 0);
+        float sum = 0;
+        for (const char* cursor = span.ruby.c_str(); *cursor;) {
+            unsigned int codepoint;
+            const int bytes = ImTextCharFromUtf8(&codepoint, cursor, nullptr);
+            if (bytes <= 0) break;
+            sum += font->CalcTextSizeA(geometry.fontSize, FLT_MAX, 0, cursor, cursor + bytes).x;
+            boundaries.push_back(sum); utf16.push_back(utf16.back() + (codepoint >= 0x10000 ? 2 : 1)); cursor += bytes;
+        }
+        const float spacing = count > 1 && natural < geometry.width ? (std::max)(0.0f, geometry.width - sum) / count : 0;
+        const float origin = spacing > 0 ? 0 : (geometry.width - natural) * 0.5f;
+        for (const auto& unit : timing.rubies) if (unit.span == group) {
+            const size_t first = std::find(utf16.begin(), utf16.end(), unit.start) - utf16.begin();
+            const size_t last = std::find(utf16.begin(), utf16.end(), unit.start + unit.length) - utf16.begin();
+            unit.left = origin + boundaries[first] + spacing * first;
+            unit.width = boundaries[last] - boundaries[first] + spacing * (last - first);
+        }
+    }
+}
+
+// 单声部正文保持一条裁剪边界，字间空档停止、同字多音节按各自时长变速。
+float GetCharacterTimingWipeProgress(const LyricLine& line, long time, float lineWidth) {
+    const auto& spans = line.characterTiming.spans;
+    if (lineWidth <= 0 || spans.empty()) return 0;
+    float x = 0;
+    for (const auto& span : spans) {
+        if (time < span.steps.front().startMs) break;
+        const float progress = EvaluateCharacterTimingSpan(span, time);
+        x = span.left + span.width * progress;
+        if (progress < 1) break;
+    }
+    if (time >= spans.back().steps.back().endMs) return 1;
+    return (std::max)(0.0f, (std::min)(1.0f, x / lineWidth));
+}
+
+// Ruby独立按每个假名的时段裁剪，复用原词组排版及完整配色。
+void DrawCharacterTimedRuby(ImDrawList* list, ImFont* font, const ImVec2& position, const LyricLine& line,
+    const KtvTextStyle& before, const KtvTextStyle& after, long time) {
+    const auto& timing = line.characterTiming;
+    const auto clipMin = list->GetClipRectMin(), clipMax = list->GetClipRectMax();
+    for (size_t group = 0; group < line.rubySpans.size(); ++group) {
+        const auto& geometry = timing.rubyGeometry[group];
+        if (geometry.fontSize <= 0) continue;
+        bool begun = false, complete = false;
+        float cut = 0;
+        for (const auto& unit : timing.rubies) if (unit.span == group) {
+            if (time < unit.startMs) { complete = false; break; }
+            begun = true;
+            const float progress = CharacterTimingFraction(time, unit.startMs, unit.endMs);
+            cut = unit.left + unit.width * progress;
+            complete = progress >= 1;
+            if (!complete) break;
+        }
+        const ImVec2 origin = position + ImVec2(geometry.x, geometry.y);
+        if (!begun || complete) {
+            DrawRubyText(list, font, geometry.fontSize, origin, geometry.width, line.rubySpans[group].ruby.c_str(), complete ? after : before);
+            continue;
+        }
+        const float x = origin.x + cut;
+        list->PushClipRect(clipMin, ImVec2(x, clipMax.y), true);
+        DrawRubyText(list, font, geometry.fontSize, origin, geometry.width, line.rubySpans[group].ruby.c_str(), after);
+        list->PopClipRect();
+        list->PushClipRect(ImVec2(x, clipMin.y), clipMax, true);
+        DrawRubyText(list, font, geometry.fontSize, origin, geometry.width, line.rubySpans[group].ruby.c_str(), before);
+        list->PopClipRect();
+    }
+}
+
 // 在歌词空档绘制放大并带描边的逐秒圆点，末尾圆点随时间淡出。
 void DrawGapCountdownDots(
 	ImDrawList* drawList,
@@ -322,6 +410,7 @@ KtvLineGeometry LyricManager::GetRenderGeometry(const LyricLine& line, int lane)
 		viewport.x * ktvCurrentColumnX, viewport.x * ktvNextColumnX,
 		viewport.y * (lane == 0 ? ktvCurrentRowY : ktvNextRowY));
 	if (inTimeline) {
+		PrepareCharacterTimingGeometry(line, FontManager_Inst.font, geometry.fontSize);
 		renderGeometries[index] = geometry;
 		renderGeometryReady[index] = true;
 		renderGeometryLanes[index] = lane;
@@ -330,7 +419,7 @@ KtvLineGeometry LyricManager::GetRenderGeometry(const LyricLine& line, int lane)
 }
 
 // 主歌词、振假名和背景使用同一个合成层，淡出时保留已唱进度。
-void DrawKtvLine(ImDrawList* drawList, const LyricLine& line, int lane, float progress, float opacity) {
+void DrawKtvLine(ImDrawList* drawList, const LyricLine& line, int lane, float progress, float opacity, long timestampMs = LONG_MIN) {
 	if (opacity <= 0.0f) return;
 	const KtvLineGeometry geometry = GetRuntimeKtvLineGeometry(line, lane);
 	if (geometry.fontSize <= 0) return;
@@ -338,6 +427,9 @@ void DrawKtvLine(ImDrawList* drawList, const LyricLine& line, int lane, float pr
 	ImFont* font = FontManager_Inst.font;
 	const ImVec2 size = geometry.textSize;
 	const ImVec2 position = geometry.position;
+    const bool timed = LyricManager_Inst.characterTimingEnabled && LyricManager_Inst.ktvWipeEnabled
+        && line.characterTiming.timed && timestampMs != LONG_MIN;
+    if (timed) progress = GetCharacterTimingWipeProgress(line, timestampMs, size.x);
 	const KtvTextStyle defaultBefore = { LyricManager_Inst.ktvBeforeFillColor, LyricManager_Inst.ktvBeforeStrokeColor, LyricManager_Inst.ktvBeforeShadowColor };
 	const KtvTextStyle defaultAfter = { LyricManager_Inst.ktvAfterFillColor, LyricManager_Inst.ktvAfterStrokeColor, LyricManager_Inst.ktvAfterShadowColor };
 	const std::vector<std::string> identities = LyricManager_Inst.singerColorsEnabled ? line.singers : std::vector<std::string>();
@@ -350,7 +442,8 @@ void DrawKtvLine(ImDrawList* drawList, const LyricLine& line, int lane, float pr
 		drawList->AddRectFilled(position - ImVec2(18, 10) * decorationScale, position + size + ImVec2(18, 10) * decorationScale,
 			IM_COL32(0, 0, 0, (int)(LyricManager_Inst.lyricWindowOpacity * 220.0f)), 8.0f);
 	DrawKtvWipeText(drawList, font, fontSize, position, size, line.text.c_str(), before, after, progress);
-	DrawKtvRubySpans(drawList, font, fontSize, position, &line, before, after, progress, size.x);
+    if (timed) DrawCharacterTimedRuby(drawList, font, position, line, before, after, timestampMs);
+    else DrawKtvRubySpans(drawList, font, fontSize, position, &line, before, after, progress, size.x);
 	if (composite) {
 		drawList->AddCallback(EndKtvComposite, (void*)(uintptr_t)(opacity * 65535.0f));
 		drawList->AddCallback(ImDrawCallback_ResetRenderState, nullptr);
@@ -390,6 +483,7 @@ Config& LyricManager::FromConfig(Config& cfg) {
 	ktvPreCueMs = cfg.ktvPreCueMs;
 	ktvNativeWipeEstimateMs = cfg.ktvNativeWipeEstimateMs;
 	ktvWipeEnabled = cfg.ktvWipeEnabled;
+    characterTimingEnabled = cfg.characterTimingEnabled;
 	ktvPreviewEnabled = cfg.ktvPreviewEnabled;
 	ImGui::GetStyle().WindowBorderSize = cfg.WindowBorderSize;
 	ImGui::GetStyle().WindowRounding = cfg.WindowRounding;
@@ -421,6 +515,7 @@ Config& LyricManager::ToConfig(Config& cfg) {
 	cfg.ktvPreCueMs = ktvPreCueMs;
 	cfg.ktvNativeWipeEstimateMs = ktvNativeWipeEstimateMs;
 	cfg.ktvWipeEnabled = ktvWipeEnabled;
+    cfg.characterTimingEnabled = characterTimingEnabled;
 	cfg.ktvPreviewEnabled = ktvPreviewEnabled;
 	cfg.WindowBorderSize = ImGui::GetStyle().WindowBorderSize;
 	cfg.WindowRounding = ImGui::GetStyle().WindowRounding;
@@ -547,6 +642,22 @@ bool LyricManager::LoadSingerSidecar(const std::wstring& filename) {
     for (const auto& identity : currentSingerIds)
         if (!singerPalettes.count(identity)) singerPalettes.emplace(identity, DefaultSingerPalette(identity));
     LOG(L"已加载歌手旁路：%zu 个不同身份，%zu 行绑定完成。", currentSingerIds.size(), lyricTimeline.size());
+    return true;
+}
+
+// 加载时核对正文、Ruby和完整行合同，异常只撤销字级时间，保留原行级功能。
+bool LyricManager::LoadCharacterTimingSidecar(const std::wstring& filename, const std::wstring& srt, const std::wstring& ruby) {
+    for (auto& line : lyricTimeline) line.characterTiming = {};
+    std::error_code sizeError;
+    const auto fileSize = std::filesystem::file_size(filename, sizeError);
+    if (sizeError || fileSize > 8 * 1024 * 1024) return false;
+    std::ifstream input(std::filesystem::path(filename), std::ios::binary);
+    if (!input) return false;
+    if (!ReadCharacterTiming(input, loadedPvid, lyricTimeline, CharacterTimingFileHash(srt), CharacterTimingFileHash(ruby))) return false;
+    ClearRenderCache();
+    size_t count = 0;
+    for (const auto& line : lyricTimeline) count += line.characterTiming.timed ? 1 : 0;
+    LOG(L"已加载实验口型字级时间：%zu/%zu行；真实发声精度未验证。", count, lyricTimeline.size());
     return true;
 }
 
@@ -784,6 +895,9 @@ void LyricManager::OnLyricsBegin() {
 			const std::wstring singerFilename = FullPathInDllFolder(L"lyrics\\" + std::wstring(buffer) + L".singers.tsv");
 			if (!LoadSingerSidecar(singerFilename))
 				LOG(L"未加载有效歌手标记，本首未标记行使用默认颜色。");
+            const std::wstring timingFilename = FullPathInDllFolder(L"lyrics\\" + std::wstring(buffer) + L".timing.tsv");
+            if (!LoadCharacterTimingSidecar(timingFilename, filename, rubyFilename))
+                LOG(L"没有有效字级时间，本首沿用整句渐变。");
 			return;
 		}
 		else {
@@ -889,6 +1003,13 @@ void LyricManager::OnImGUI() {
 		ImGui::Separator();
 		ImGui::Text("KTV Wipe Style");
 		ImGui::Checkbox("Enable left-to-right wipe", &ktvWipeEnabled);
+        ImGui::Checkbox(u8"实验逐字填唱（口型时间）", &characterTimingEnabled);
+        if (characterTimingEnabled) {
+            size_t timedLines = 0;
+            for (const auto& row : lyricTimeline) timedLines += row.characterTiming.timed ? 1 : 0;
+            ImGui::Text(u8"当前曲目字级可用：%zu/%zu行", timedLines, lyricTimeline.size());
+            ImGui::TextWrapped(u8"真实发声精度未验证；未解行保持整句渐变。");
+        }
 		ImGui::Checkbox("Show fixed KTV layout preview (no PV required)", &ktvPreviewEnabled);
 		ImGui::SliderInt("Native wipe estimate (ms)", &ktvNativeWipeEstimateMs, 500, 10000);
 		ImGui::SliderFloat("Side margin X (mirrored)", &ktvCurrentColumnX, 0.0f, 0.45f, "%.2f");
@@ -966,7 +1087,7 @@ void LyricManager::OnImGUI() {
 				const float opacity = GetLyricFadeOpacity(timestampMs, layout.fadeInStartMs, line.endMs, layout.nextSameLaneStartMs);
 				if (opacity <= 0.0f) continue;
 				const float progress = ktvWipeEnabled ? GetKtvWipeProgress(timestampMs, line.startMs, line.endMs) : 0.0f;
-				DrawKtvLine(drawList, line, layout.lane, progress, opacity);
+				DrawKtvLine(drawList, line, layout.lane, progress, opacity, timestampMs);
 			}
 		}
 		// 只有没有真实歌词缓存时使用示例，长伴奏段不插入预览歌词。

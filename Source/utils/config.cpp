@@ -28,6 +28,7 @@ void Config::LoadDefault() {
 	ktvPreCueMs = 3000;
 	ktvNativeWipeEstimateMs = 4000;
 	ktvWipeEnabled = true;
+    characterTimingEnabled = false;
 	ktvPreviewEnabled = false;
 
 	WindowBorderSize = 0.0f;
@@ -82,6 +83,7 @@ bool Config::Save() {
 	ASSIGN_TO_TABLE(ktvPreCueMs);
 	ASSIGN_TO_TABLE(ktvNativeWipeEstimateMs);
 	ASSIGN_TO_TABLE(ktvWipeEnabled);
+    ASSIGN_TO_TABLE(characterTimingEnabled);
 	ASSIGN_TO_TABLE(ktvPreviewEnabled);
 
 	VEC2_TO_XY(lyricPivotOffset);
@@ -202,6 +204,8 @@ bool Config::Load() {
 				if (freelyrics.find("ktvNativeWipeEstimateMs") != freelyrics.end())
 					ktvNativeWipeEstimateMs = freelyrics["ktvNativeWipeEstimateMs"].as_integer();
 				ktvWipeEnabled = freelyrics["ktvWipeEnabled"].as_boolean();
+                if (freelyrics.find("characterTimingEnabled") != freelyrics.end())
+                    characterTimingEnabled = freelyrics["characterTimingEnabled"].as_boolean();
 				if (freelyrics.find("ktvPreviewEnabled") != freelyrics.end())
 					ktvPreviewEnabled = freelyrics["ktvPreviewEnabled"].as_boolean();
 				ktvBeforeFillColor = ImVec4(freelyrics["ktvBeforeFillColorR"].as_floating(), freelyrics["ktvBeforeFillColorG"].as_floating(), freelyrics["ktvBeforeFillColorB"].as_floating(), freelyrics["ktvBeforeFillColorA"].as_floating());

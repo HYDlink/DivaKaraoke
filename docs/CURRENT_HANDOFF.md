@@ -1,8 +1,12 @@
 # 当前交接：PV424 官方 DLC 时间线
 
-## 最新入口：逐字歌词制作方案（2026-10-25）
+## 最新入口：第三版口型代理逐字实验（2026-10-25）
 
-用户明确要以现有SRT及读音/口型离线自动生成字级时间，保留行级显示和歌手颜色职责，不依赖LLM逐字标歌。制作顺序与格式见CHARACTER_TIMING_PLAN.md及PLAN.md顶部C0–C7。首版采用SRT加timing.tsv/audit.json，整数毫秒；真实起止误差尚未测，P50≤50ms/P95≤100ms只是研发目标。下一最小实现是C0合同/样例及C1显式PV045自动候选生成；先不改DLL或全库生成。既有研究已验证24句中17句类别同序、首句17个候选与四难度口型一致，但未解决全曲真实起止。方案已经完成，生产生成器/加载器/逐字渲染尚未实现。
+第二阶段已提交ee5066b并标记release-v2-singer-20261025，本地源码/安装Mod/DLL/PDB/依赖/资源归档全部校验通过。当前分支codex/v3-character-timing已实现PV045离线生成、严格哈希绑定加载、正文/Ruby独立变速填唱与manifest v4成套导出安装。12/24行发布mouth_proxy代理时间，其余回退；不是实际音频精度。默认开关关闭，旧配置保持。
+
+最新DLL/PDB和配套数据已备份部署，SHA-256及1115份运行文件核对通过，详见STATUS.md、CHARACTER_TIMING_VALIDATION.md及artifacts/v3-character-timing/deployment.json。离线逻辑/生产渲染/1080p与4K通过；用户已授权computer-use自测，但@oai/sky仅能枚举窗口，截图在重新绑定后仍超时。遵循技能恢复上限，未启动游戏或使用盲目按键；没有实机通过结论。
+
+下一最小任务：恢复可见桌面的截图通道后，实际PV045开关/暂停/重播/切歌验证；再实施C2真实音频边界和误差测量。C7其他来源未扩展。不得把1ms存储说成1ms准确，不能统一扣100ms或把基准姿态28当成真实静音。使用、合同和路线分别见CHARACTER_TIMING_USAGE.md、CHARACTER_TIMING_FORMAT.md、CHARACTER_TIMING_PLAN.md。
 
 ## 最新入口：单曲 PV 结束自动保存（2026-10-18）
 

@@ -54,16 +54,26 @@ def arguments() -> argparse.Namespace:
     parser.add_argument("--rebuild-ruby-only", action="store_true", help="复用上次成功的时间线与 SRT，仅批量补齐振假名，不重新提取或转换。")
     # 歌手补齐参数：仅复用成功缓存自动扫描多身份PV，并应用独立人工修订。
     parser.add_argument("--rebuild-singers-only", action="store_true", help="仅补齐全部多身份PV的歌手标记，不重新生成歌词或注音。")
+    # 字级重建参数：只消费既有成功缓存，不重新提取、修改SRT或行歌手。
+    parser.add_argument("--rebuild-timing-only", action="store_true", help="仅重建显式选择曲目的字级时间。")
+    # 字级选择参数：首轮用显式PVID验证，不自动扫描全曲库。
+    parser.add_argument("--timing-pv-id", type=int, action="append", help="启用字级生成的PVID，可重复指定。")
+    # 实验发布参数：动画时段尚未经过音频校准，需明确启用才发布逐字时间。
+    parser.add_argument("--allow-mouth-proxy", action="store_true", help="允许发布实验口型代理时间，不代表真实发声精度已验证。")
     # 人工歌手修订目录参数：默认使用输出目录下manual-singers，文件不进入自动缓存替换。
     parser.add_argument("--manual-singers-dir", type=Path, help="可选人工歌手修订目录；默认输出目录/manual-singers。")
     parser.add_argument("--janome-path", type=Path, default=ROOT / "tools/furigana_runtime", help="已有 Janome 离线运行库路径。")
     result = parser.parse_args()
-    if not result.install_only and not result.rebuild_ruby_only and not result.rebuild_singers_only and not result.game_dir and not result.source_manifest:
+    if not result.install_only and not result.rebuild_ruby_only and not result.rebuild_singers_only and not result.rebuild_timing_only and not result.game_dir and not result.source_manifest:
         parser.error("需要 --game-dir 或 --source-manifest。")
     if result.install_only and not result.install_dir:
         parser.error("--install-only 必须提供 --install-dir。")
-    if sum((result.install_only, result.rebuild_ruby_only, result.rebuild_singers_only)) > 1:
-        parser.error("安装、注音补齐、歌手补齐三个模式不可同时使用。")
+    if sum((result.install_only, result.rebuild_ruby_only, result.rebuild_singers_only, result.rebuild_timing_only)) > 1:
+        parser.error("安装、注音、歌手和逐字重建模式不可同时使用。")
+    if result.rebuild_timing_only and not result.timing_pv_id:
+        parser.error("仅重建逐字时间时需要 --timing-pv-id。")
+    if result.timing_pv_id and any(value < 0 for value in result.timing_pv_id):
+        parser.error("字级PVID不能为负数。")
     return result
 
 
@@ -359,6 +369,7 @@ def build(args: argparse.Namespace, sources: list[dict], work: Path) -> Path:
     write_json(publish / "export-manifest.json", {"schema_version": 1, "entries": entries, "replaced": replacements})
     generate_ruby_cache(publish, args.janome_path)
     generate_singer_cache(publish, args.manual_singers_dir)
+    generate_timing_cache(publish, getattr(args, "timing_pv_id", None), getattr(args, "allow_mouth_proxy", False))
     return publish
 
 
@@ -435,6 +446,37 @@ def generate_singer_cache(publish: Path, manual_dir: Path) -> dict:
     return summary
 
 
+def generate_timing_cache(publish: Path, pv_ids: list[int] | None, allow_proxy: bool = False) -> dict:
+    """按显式选择及已有启用状态重建字级旁路，依赖变化时不沿用旧时间文件。"""
+    from build_character_timeline import build as build_timing
+    document = json.loads((publish / "export-manifest.json").read_text(encoding="utf-8"))
+    selected = set(pv_ids or []) | {int(entry["pv_id"]) for entry in document["entries"] if entry.get("timing", {}).get("status") == "generated"}
+    available = {int(entry["pv_id"]) for entry in document["entries"]}
+    if selected - available:
+        raise ValueError(f"字级PVID不在成功缓存中：{sorted(selected - available)}")
+    records = []
+    for entry in document["entries"]:
+        if int(entry["pv_id"]) not in selected:
+            continue
+        prefix = f"PV{int(entry['pv_id']):03d}"
+        enabled = allow_proxy or entry.get("timing", {}).get("allow_mouth_proxy", False)
+        audit = build_timing(publish / f"{prefix}.json", publish, enabled)
+        entry["files"] = [item for item in entry["files"] if ".timing." not in item["file"]]
+        for suffix in (".timing.tsv", ".timing.audit.json"):
+            path = publish / (prefix + suffix)
+            entry["files"].append({"file": path.name, "sha256": checksum(path)})
+        entry["timing"] = {"status": "generated", "allow_mouth_proxy": enabled,
+                           "lines": audit["line_count"], "candidate_lines": audit["candidate_lines"],
+                           "published_lines": audit["published_lines"], "algorithm": audit["algorithm"]}
+        records.append({"pv_id": entry["pv_id"], **entry["timing"]})
+    if selected:
+        document["schema_version"] = 4
+        document["timing_generation"] = records
+        write_json(publish / "export-manifest.json", document)
+        print(f"字级旁路生成完成：{len(records)}首；真实发声精度仍待验证。")
+    return {"records": records}
+
+
 def manifest_files(document: dict, require_ruby: bool) -> list[dict]:
     """展开安装文件清单并校验文件名，兼容旧安装所有权而拒绝缺注音的新安装。"""
     result = []
@@ -443,9 +485,14 @@ def manifest_files(document: dict, require_ruby: bool) -> list[dict]:
         prefix = f"PV{int(entry['pv_id']):03d}"
         basic = {f"{prefix}.srt", f"{prefix}.ruby.tsv", f"{prefix}.ruby.audit.json"}
         singer_files = {prefix + suffix for suffix in (".singers.tsv", ".singers.audit.json", ".singers.md")}
-        allowed = basic | singer_files
+        timing_files = {prefix + suffix for suffix in (".timing.tsv", ".timing.audit.json")}
+        allowed = basic | singer_files | timing_files
         files = entry.get("files", [{"file": entry["file"], "sha256": entry["sha256"]}])
         expected = basic | singer_files if entry.get("singer", {}).get("status") == "generated" else basic
+        if entry.get("timing", {}).get("status") == "generated":
+            if document.get("schema_version", 0) < 4:
+                raise ValueError("字级时间需要版本4的成套导出清单。")
+            expected |= timing_files
         if require_ruby and {item["file"] for item in files} != expected:
             raise ValueError(f"{prefix} 缺少完整 SRT/振假名/歌手标记审计文件清单；请重新导出或使用 --rebuild-ruby-only。")
         for item in files:
@@ -490,7 +537,7 @@ def install(cache: Path, destination: Path) -> dict:
     current = {entry["file"] for entry in files}
     removed, retained = [], []
     for filename, digest in owned.items():
-        if not re.fullmatch(r"PV\d+\.(?:srt|ruby\.tsv|ruby\.audit\.json|singers\.tsv|singers\.audit\.json|singers\.md)", filename) or filename in current:
+        if not re.fullmatch(r"PV\d+\.(?:srt|ruby\.tsv|ruby\.audit\.json|singers\.tsv|singers\.audit\.json|singers\.md|timing\.tsv|timing\.audit\.json)", filename) or filename in current:
             continue
         target = destination / filename
         if target.is_file() and checksum(target) == digest:
@@ -558,7 +605,7 @@ def main() -> int:
             install(args.output_dir / "cache", args.install_dir)
             return 0
         args.output_dir.mkdir(parents=True, exist_ok=True)
-        if args.rebuild_ruby_only or args.rebuild_singers_only:
+        if args.rebuild_ruby_only or args.rebuild_singers_only or args.rebuild_timing_only:
             cache = safe_output_path(args.output_dir / "cache", args.output_dir)
             if not (cache / "export-manifest.json").is_file():
                 raise ValueError("没有成功导出缓存，不能仅补齐注音。")
@@ -567,7 +614,9 @@ def main() -> int:
             shutil.copytree(cache, publish)
             if args.rebuild_ruby_only:
                 generate_ruby_cache(publish, args.janome_path)
-            generate_singer_cache(publish, args.manual_singers_dir)
+            if not args.rebuild_timing_only:
+                generate_singer_cache(publish, args.manual_singers_dir)
+            generate_timing_cache(publish, args.timing_pv_id, args.allow_mouth_proxy)
             cache = publish_snapshot(publish, args.output_dir)
             print(f"批量旁路补齐完成：{cache}；SRT 与原始时间线未重新提取。")
             if args.install_dir:
