@@ -1,5 +1,7 @@
 # Hatsune Miku Project Diva Mega Mix+ (M39's+) FreeType Lyrics Renderer Mod
 
+当前全曲库逐字/词组验收版见[全库使用与边界](docs/CHARACTER_TIMING_LIBRARY.md)，按每行实际数据启用，未解行保持整句渐变。
+
 第二阶段冻结与恢复见[阶段Release](docs/RELEASE_V2.md)；第三版口型代理逐字实验见[使用说明](docs/CHARACTER_TIMING_USAGE.md)与[验证记录](docs/CHARACTER_TIMING_VALIDATION.md)。
 
 伴奏功能的支持范围及10首用户实测例外，见[伴奏模式支持说明](docs/NON_VOCAL_SUPPORT.md)。

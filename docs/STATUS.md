@@ -1,5 +1,15 @@
 # 当前状态
 
+## 全曲库验收版已直接部署并开启（2026-10-25，06点续研完成）
+
+按用户最新“全体部署让我测试”要求，完成309首生产C++文件加载与960行状态逐行核对、PV045严格13/含代理22及原12行保持、62首歌手/歌词生命周期、DX11透明/双色/长句与1080p/4K生产回放。PV021装饰和括号明示读音修复已在全库复测通过。新恢复第4句与45.84秒上下轨状态面板PNG已实际读取；未进行computer use或游戏操作。回放UI宿主首次缺准备画面资料指针导致失败，已补宿主资料，重新回放通过；未因此修改游戏集成层。
+
+Release/x64、匹配PDB与独立DLL装载通过，旧版/全部运行歌词/五份配置备份后直接部署；1731份运行数据、工具及DLL的SHA-256独立复核通过，ZIP CRC通过。DLL SHA-256 `6162FC6EF7A67DF9824BFC478019A41C978529160E4C574072A78A9206E71C73`。仅把characterTimingEnabled开启供用户直接验收，其他配置字段保持，字体/声部配色/音频/OBS及原SRT/Ruby保持。备份`artifacts/deployment-backups/v3-library-20261025-060421`；记录`artifacts/v3-library/deployment.json`、validation.json；包`DivaLyrics-V3-Library-Experimental.zip`。
+
+309首均安装旁路，131首/960行含可用数据，其余行整句回退。PV04522/24行，仍回退第5/23句；可用包含词组及显示行尾代理。PV253/PV811两个LOL版本均0/43；PV728 erase or zero仅第4行有候选代理，不推断音频身份或真正演唱。逐曲名单见artifacts/v3-library/coverage.md，安装目录docs/CHARACTER_TIMING_COVERAGE.md；使用见CHARACTER_TIMING_LIBRARY.md。**BUILD / LOGIC / OFFSCREEN RENDER / DEPLOYMENT VERIFIED；新增实机效果IN-GAME VERIFICATION REQUIRED，声学误差未测。**
+
+06:00一次性任务已执行，本次工作已交付用户验收，自动化06-00已删除，避免重复触发。下方未部署及待复测记录为此前保存阶段的历史状态。
+
 ## 保存实验进度，06:00一次性续研（2026-10-25）
 
 用户补充剧情不动嘴、间歇/无关口型、正常演唱三类边界，点名Erase or Zero及LOL反例；没有可用嘴型必须放弃该段，不为覆盖率乱配。用户要求额度不足先保存，已创建当前线程一次性06:00自动化`06-00`（ACTIVE），北京时间今天06:00继续，不再computer use；用户同意退出游戏，最后检查已退出。

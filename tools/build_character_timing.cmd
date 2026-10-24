@@ -3,13 +3,13 @@ chcp 65001 >nul
 setlocal
 set "TIMING_ROOT=%~dp0.."
 set "TIMING_OUTPUT=%TIMING_ROOT%\artifacts\exported-lyrics"
-if not exist "%TIMING_OUTPUT%\cache\export-manifest.json" set "TIMING_OUTPUT=%TIMING_ROOT%\artifacts\v3-character-timing\export"
+if not exist "%TIMING_OUTPUT%\cache\export-manifest.json" set "TIMING_OUTPUT=%TIMING_ROOT%\artifacts\v3-library\export"
 set "TIMING_INSTALL=%TIMING_ROOT%\lyrics"
 if not exist "%TIMING_ROOT%\MMFreeLyrics.dll" set "TIMING_INSTALL=E:\SteamLibrary\steamapps\common\Hatsune Miku Project DIVA Mega Mix Plus\mods\MMFreeLyrics\lyrics"
 if not exist "%TIMING_OUTPUT%\cache\export-manifest.json" goto missing
 if not "%~1"=="" goto custom
-rem 只重建已明确支持的首个实验曲PV045，不修改行级歌词或歌手归属。
-python "%TIMING_ROOT%\scripts\export_lyrics.py" --output-dir "%TIMING_OUTPUT%" --rebuild-timing-only --timing-pv-id 45 --allow-mouth-proxy --install-dir "%TIMING_INSTALL%"
+rem 复用全部成功缓存重建时间旁路，保留行级歌词与歌手归属。
+python "%TIMING_ROOT%\scripts\export_lyrics.py" --output-dir "%TIMING_OUTPUT%" --rebuild-timing-only --timing-all --allow-mouth-proxy --allow-group-proxy --install-dir "%TIMING_INSTALL%"
 goto done
 :custom
 python "%TIMING_ROOT%\scripts\export_lyrics.py" %*

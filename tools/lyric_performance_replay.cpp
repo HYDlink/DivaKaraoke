@@ -64,6 +64,10 @@ int wmain(int argc, wchar_t** argv) {
         lyrics.showGUI = false;
         fonts.showGUI = false;
         PvSelector selector{};
+        // 设置面板与真实游戏一样需要准备画面资料；离屏宿主显式提供，避免读取空游戏指针。
+        PVWaitScreenInfoStruct songInfo{};
+        songInfo.Name = characterMode ? "Dear" : "PV261";
+        PVWaitScreenInfo = &songInfo;
         DivaPlaybackStatus clock{};
         DivaPlaybackStatus2 playing{};
         pvsel = &selector; playbackStatus = &clock; playbackStatus2 = &playing;
@@ -112,8 +116,11 @@ int wmain(int argc, wchar_t** argv) {
                 double maximum = 0, sum = 0;
                 int frames = 0, capturedLine = -1;
                 std::vector<long> timestamps;
+                // 单曲截图覆盖新恢复行、行尾代理、后半段合组，以及45.84秒的上下轨状态面板。
+                const std::vector<long> captures = {16600,17000,17500,18400,18850,19000,21000,23500,
+                    37800,38600,40000,41000,44000,45840,53500,56700,60500,67300,73500,80400,158500,161500};
                 for (long time = 0; time <= (characterMode ? 24000 : 245500); time += (characterMode ? 20 : 100)) timestamps.push_back(time);
-                if (characterMode) for (long time : { 16600L, 17000L, 17500L, 18400L, 18850L, 19000L, 21000L, 23500L }) timestamps.push_back(time);
+                if (characterMode) timestamps.insert(timestamps.end(), captures.begin(), captures.end());
                 for (const auto& line : lyrics.lyricTimeline)
                     for (long delta : { -16L, 0L, 16L, 250L, 500L }) timestamps.push_back((std::max)(0L, line.startMs + delta));
                 std::sort(timestamps.begin(), timestamps.end());
@@ -134,6 +141,7 @@ int wmain(int argc, wchar_t** argv) {
                     const double fontEnd = ReplayNowUs();
                     ImGui_ImplDX11_NewFrame();
                     ImGui::NewFrame();
+                    lyrics.showGUI = characterMode && time == 45840;
                     lyrics.OnImGUI();
                     ImGui::Render();
                     const double drawEnd = ReplayNowUs();
@@ -149,7 +157,7 @@ int wmain(int argc, wchar_t** argv) {
                     // 每帧等 GPU 完成放在计时之外，避免无 Present 的回放积压几千帧。
                     g_pd3dDeviceContext->End(completed);
                     while (g_pd3dDeviceContext->GetData(completed, nullptr, 0, 0) == S_FALSE) SwitchToThread();
-                    if (show && (characterMode ? (time == 16600 || time == 17000 || time == 17500 || time == 18400 || time == 18850 || time == 19000 || time == 21000 || time == 23500)
+                    if (show && (characterMode ? (std::find(captures.begin(), captures.end(), time) != captures.end())
                         : (time == 12500 || time == 13300 || time == 20500 || time == 31700)))
                         SaveReplayPixels(texture, outputRoot / (std::to_string(height) + "-" + std::to_string(time) + ".rgba"), width, height);
                 }

@@ -176,6 +176,6 @@ LyricLine独立持有CharacterLineTiming；CNG在加载阶段核对实际SRT/Rub
 
 export_lyrics新增显式timing-pv-id与rebuild-timing-only，manifest v4可选纳入时间两件套；旧清单兼容，Ruby/歌手重建会重算已启用时间依赖。协议见CHARACTER_TIMING_FORMAT.md，实验验收见CHARACTER_TIMING_USAGE.md。
 
-### 未部署实验结构：06:00续研入口
+### 全库验收版结构：06:00续研已完成
 
-工作区新增learn_mouth_profiles从已有成功缓存学习跨PV候选，逐曲指纹与分曲复核写入cache/mouth-profiles.json，生成器按同目录配置使用映射。全库显式timing-all与allow-group-proxy生成候选，非元音/重复元音用保留全部路径的动态规划合组；v2旁路增加display_end_proxy，只表示显示行尾完成，加载器兼容v1。设置面板新增上下轨实际句号及推进模式。当前未完成全库生产加载复测、统一构建和部署，详细验证缺口见OVERNIGHT_CHARACTER_TIMING.md；不得用本节实验结构改写既有已部署状态。
+learn_mouth_profiles从已有成功缓存学习跨PV候选，逐曲指纹与分曲复核写入cache/mouth-profiles.json，生成器按同目录配置使用映射。全库显式timing-all与allow-group-proxy生成候选，非元音/重复元音用保留全部路径的动态规划合组；v2旁路增加display_end_proxy，只表示显示行尾完成，加载器兼容v1。设置面板新增上下轨实际句号及推进模式。全库生产加载、统一构建与备份部署现已通过；summarize_character_timing输出逐曲覆盖报告，部署工具同步学习配置与缓存，保留用户设置并可单独启用逐字试用。声学误差及新增实机效果仍待验收。
