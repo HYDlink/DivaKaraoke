@@ -56,13 +56,16 @@ def cut_wave(source: Path, target: Path, start_ms: int, end_ms: int) -> int:
     return last - first
 
 
-def prepare_song(cache: Path, entry: dict, track: dict, directory: Path) -> dict:
+# 输入模式参数：原生分轨、混合原轨或模型分离；后两种必须明确给出已生成的单声道目标文件。
+# 目标音频参数：独立保存的16k单声道混合或分离结果，不覆盖原始OGG。
+def prepare_song(cache: Path, entry: dict, track: dict, directory: Path,
+                 input_mode: str = "native", target_audio: Path | None = None) -> dict:
     """从完整注音来源独立构造音频输入，不读取口型时间或据其裁剪。"""
     pv = int(entry["pv_id"])
     prefix = f"PV{pv:03d}"
     audio = Path(track["audio"])
     source_files = [cache / (prefix + suffix) for suffix in (".json", ".srt", ".ruby.tsv", ".ruby.audit.json")]
-    inputs = {str(path.resolve()): digest(path) for path in source_files + [audio]}
+    inputs = {str(path.resolve()): digest(path) for path in source_files + [audio] + ([target_audio] if target_audio else [])}
     if inputs[str(audio.resolve())].lower() != track["audio_sha256"].lower():
         raise ValueError("音频与既有伴奏审计哈希不一致，拒绝猜测来源。")
     timeline = json.loads(source_files[0].read_text(encoding="utf-8"))
@@ -75,12 +78,24 @@ def prepare_song(cache: Path, entry: dict, track: dict, directory: Path) -> dict
     # 延续既有伴奏开关的布局候选：pair1/3为人声候选，不将非空声道宣称全曲听验。
     vocal_channels = [i for i in range(channels) if i // 2 in (1, 3)]
     backing_channels = [i for i in range(channels) if i not in vocal_channels]
-    if not vocal_channels or not backing_channels:
+    if input_mode == "native" and (not vocal_channels or not backing_channels):
         raise ValueError("该音频没有既有布局中的独立人声候选声道。")
+    if input_mode not in {"native", "mixed", "separated"} or input_mode != "native" and target_audio is None:
+        raise ValueError("非原生分轨输入必须提供明确来源的目标音频。")
     directory.mkdir(parents=True, exist_ok=True)
     full = {}
     for name, selected in [("vocal", vocal_channels), ("accompaniment", backing_channels)]:
         target = directory / (name + ".wav")
+        if input_mode != "native" and name == "vocal":
+            import shutil
+            with wave.open(str(target_audio), "rb") as stream:
+                if stream.getnchannels() != 1 or stream.getframerate() != 16000 or stream.getsampwidth() != 2:
+                    raise ValueError("补充分轨目标必须为16k单声道PCM16。")
+            shutil.copy2(target_audio, target)
+            full[name] = target
+            continue
+        if input_mode != "native":
+            selected = list(range(channels))
         expression = "+".join(f"{1 / len(selected):.9f}*c{i}" for i in selected)
         subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", str(audio), "-af", "pan=mono|c0=" + expression,
                         "-ar", "16000", "-c:a", "pcm_s16le", str(target)], capture_output=True, check=True)
@@ -109,8 +124,9 @@ def prepare_song(cache: Path, entry: dict, track: dict, directory: Path) -> dict
             for name, selected in [("vocal", vocal_channels), ("accompaniment", backing_channels)]:
                 target = directory / f"row{number:02d}-{name}.wav"
                 samples = cut_wave(full[name], target, start, end)
-                item["candidates"].append({"file": str(target.resolve()), "channels_zero_based": [2, 3] if name == "vocal" else [0, 1],
-                                           "actual_channels_zero_based": selected, "sample_count": samples, "sha256": digest(target)})
+                item["candidates"].append({"file": str(target.resolve()), "channels_zero_based": ([2, 3] if name == "vocal" else [0, 1]) if input_mode == "native" else [0],
+                                           "actual_channels_zero_based": selected if input_mode == "native" else [], "input_mode": input_mode,
+                                           "sample_count": samples, "sha256": digest(target)})
             items.append(item)
         except (ValueError, KeyError) as error:
             unresolved.append({"line": number, "text": row["text"], "reason": str(error)})
@@ -118,7 +134,9 @@ def prepare_song(cache: Path, entry: dict, track: dict, directory: Path) -> dict
         raise ValueError("准备期间来源变化，停止该曲。")
     result = {"scheme": "B", "pv_id": pv, "title": track["title"], "line_count": len(rows), "inputs": inputs,
               "items": items, "unresolved_rows": unresolved, "full_audio": {k: str(v.resolve()) for k, v in full.items()},
-              "voice_identity": "Dear首句用户确认；其他曲及其它片段仅继承非空分轨候选，待听验"}
+              "input_mode": input_mode,
+              "voice_identity": "Dear首句用户确认；其他曲及其它片段仅继承非空分轨候选，待听验" if input_mode == "native" else
+                  "混合原轨，未经分离" if input_mode == "mixed" else "模型分离的人声估计，非原生纯人声"}
     save(directory / "input-manifest.json", result)
     return result
 

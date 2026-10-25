@@ -1,11 +1,14 @@
 #requires -Version 7.0
 param(
     # 游戏目录参数：只部署对应Mod，不写入其它Mod或音频资源。
-    [string]$GameDirectory = 'E:\SteamLibrary\steamapps\common\Hatsune Miku Project DIVA Mega Mix Plus'
+    [string]$GameDirectory = 'E:\SteamLibrary\steamapps\common\Hatsune Miku Project DIVA Mega Mix Plus',
+    # 独立产物目录参数：默认旧批次，可明确指定本轮已验证的候选与统一构建。
+    [string]$ArtifactDirectory = ''
 )
 $ErrorActionPreference = 'Stop'
 $project = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
-$artifact = Join-Path $project 'artifacts\audio-plan-b\game-preview'
+$artifact = if ($ArtifactDirectory) { [IO.Path]::GetFullPath($ArtifactDirectory) } else { Join-Path $project 'artifacts\audio-plan-b\game-preview' }
+if (-not $artifact.StartsWith((Join-Path $project 'artifacts')+'\',[StringComparison]::OrdinalIgnoreCase)) { throw '候选目录必须位于项目artifacts内。' }
 $mod = Join-Path $GameDirectory 'mods\MMFreeLyrics'
 if (Get-Process -Name DivaMegaMix -ErrorAction SilentlyContinue) { throw '游戏正在运行，请正常退出；未替换文件。' }
 $manifest = Get-Content (Join-Path $artifact 'preview-manifest.json') -Raw -Encoding UTF8 | ConvertFrom-Json
@@ -17,6 +20,11 @@ $files = @(
     @{relative='docs\AUDIO_PLAN_B_COVERAGE.md';source=(Join-Path $project 'artifacts\audio-plan-b\coverage.md')}
 )
 $aHashes = @{}
+# 显示约束说明与全库审计在存在时一同交付，候选和实际显示粒度分别说明。
+if (Test-Path -LiteralPath (Join-Path $artifact '..\display-coverage.md')) {
+    $files += @{relative='docs\AUDIO_CHARACTER_DISPLAY.md';source=(Join-Path $project 'docs\AUDIO_CHARACTER_DISPLAY.md')}
+    $files += @{relative='docs\AUDIO_CHARACTER_DISPLAY_COVERAGE.md';source=(Join-Path $artifact '..\display-coverage.md')}
+}
 foreach ($song in $manifest.records) {
     $prefix = 'PV{0:D3}' -f [int]$song.pv_id
     foreach ($suffix in @('.srt','.ruby.tsv')) {
@@ -73,3 +81,4 @@ Compress-Archive -Path (Join-Path $package '*') -DestinationPath (Join-Path $art
   ConvertTo-Json -Depth 8 | Set-Content -Encoding UTF8 (Join-Path $artifact 'deployment.json')
 Write-Output ('方案B已部署309首、'+$manifest.preview_lines+'行游戏试验候选；A数据完整保持，可曲中切回。')
 Write-Output ('备份：'+$backup)
+if ($null -ne $manifest.display_timed) { Write-Output ('其中实际逐字显示'+$manifest.display_timed+'行；窗口不足行另列连续整句。') }

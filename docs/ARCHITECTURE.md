@@ -1,5 +1,13 @@
 # 当前架构
 
+## 独立B显示副本与离线动画审计（2026-10-26）
+
+原characterTiming保留声学证据，新displayTiming只承载显示顺序/速度。加载成功后BuildCharacterDisplayTiming对全部B行建立副本；交叠以SRT换行点分界，共享正文/Ruby时间节点做带最短扫描时长的单调投影，容量不足显式连续整句，合格行保持。渲染、注音和几何使用DisplayedCharacterTiming，关闭实验或切A清空副本；无逐帧历史依赖。生产回归可--display-audit输出逐行及逐段实际时间并扫描全行60Hz+边界±1ms；离屏回放--animation输出压缩真实连续PNG，verify_character_animation编码/解码并逐帧核像素。
+
+## 音频上下文与不确定显示边界（2026-10-26）
+
+run_audio_plan_b_mixed隔离原混合与HybridDemucs估计人声；连续整曲实验按完整已知词序分回原行，只在合同通过且反例核查后选择，PV809坏路径拒绝。export_audio_plan_b_preview保留原音节与原始时刻，将一两帧的连读纯元音/促音内部界降为显式group；长音和大间隔不合组。B最后有声span的几何宽度可覆盖尾部纯标点，不新增时间或音节。A、SRT、歌手及Hook保持。
+
 ## 全库A/B时间旁路与v4音频实验（2026-10-25）
 
 LyricManager通过audioCharacterTimingEnabled选择同名.timing.tsv（A）或.timing.audio.tsv（B），面板切换只重载时间和相关几何，不重启PV或改变SRT/Ruby/声部。配置旧缺省false，新试验部署显式开启；B不可用时回退整句，不暗中读取A。v4只允许audio_ctc，保留与v1–v3口型证据的隔离；所有正文/Ruby时段可在显示窗前后1000ms缓冲内，仍要求完整、单调、非负、哈希绑定。显示窗不改，真实声学精度不由此保证。

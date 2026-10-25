@@ -4,10 +4,16 @@
 #include <iomanip>
 #include <stdexcept>
 #include <sstream>
+#include <wincodec.h>
+#pragma comment(lib, "windowscodecs.lib")
+#pragma comment(lib, "ole32.lib")
 // 只读检查生产时间线，不将测试入口加入游戏 DLL。
 #define private public
 #include <managers/lyric_manager.h>
 #undef private
+
+// 连续动画记录生产裁剪边界，便于区分正常淡出和同一行的非自然倒退。
+float GetCharacterTimingWipeProgress(const LyricLine& line, long time, float lineWidth);
 
 // 回放期间禁止保存或重载真实配置。
 void Config::SaveGlobalConfig() { throw std::runtime_error("性能回放不能保存用户配置"); }
@@ -36,9 +42,30 @@ void SaveReplayPixels(ID3D11Texture2D* texture, const std::filesystem::path& pat
     g_pd3dDeviceContext->CopyResource(staging, texture);
     D3D11_MAPPED_SUBRESOURCE mapped{};
     ReplayRequire(SUCCEEDED(g_pd3dDeviceContext->Map(staging, 0, D3D11_MAP_READ, 0, &mapped)), "读回纹理失败");
-    std::ofstream output(path, std::ios::binary);
-    for (UINT row = 0; row < height; ++row)
-        output.write(reinterpret_cast<const char*>(mapped.pData) + row * mapped.RowPitch, width * 4);
+    if (path.extension() == L".png") {
+        // 连续动画用无损PNG压缩实际GPU帧，避免几十GB的临时RGBA文件。
+        IWICImagingFactory* factory = nullptr; IWICStream* stream = nullptr;
+        IWICBitmapEncoder* encoder = nullptr; IWICBitmapFrameEncode* frame = nullptr;
+        ReplayRequire(SUCCEEDED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&factory))), "PNG工厂创建失败");
+        ReplayRequire(SUCCEEDED(factory->CreateStream(&stream)) && SUCCEEDED(stream->InitializeFromFilename(path.c_str(), GENERIC_WRITE)), "PNG输出打开失败");
+        ReplayRequire(SUCCEEDED(factory->CreateEncoder(GUID_ContainerFormatPng, nullptr, &encoder)) && SUCCEEDED(encoder->Initialize(stream, WICBitmapEncoderNoCache)), "PNG编码器创建失败");
+        ReplayRequire(SUCCEEDED(encoder->CreateNewFrame(&frame, nullptr)) && SUCCEEDED(frame->Initialize(nullptr)) && SUCCEEDED(frame->SetSize(width, height)), "PNG帧初始化失败");
+        WICPixelFormatGUID format = GUID_WICPixelFormat24bppBGR;
+        ReplayRequire(SUCCEEDED(frame->SetPixelFormat(&format)) && (IsEqualGUID(format, GUID_WICPixelFormat24bppBGR) || IsEqualGUID(format, GUID_WICPixelFormat24bppRGB)), "PNG像素格式不支持");
+        const bool bgr = IsEqualGUID(format, GUID_WICPixelFormat24bppBGR);
+        std::vector<BYTE> pixels(width * height * 3);
+        for (UINT y = 0; y < height; ++y) for (UINT x = 0; x < width; ++x) {
+            const auto* source = (BYTE*)mapped.pData + y * mapped.RowPitch + x * 4;
+            auto* target = pixels.data() + (y * width + x) * 3;
+            target[0] = source[bgr ? 2 : 0]; target[1] = source[1]; target[2] = source[bgr ? 0 : 2];
+        }
+        ReplayRequire(SUCCEEDED(frame->WritePixels(height, width * 3, (UINT)pixels.size(), pixels.data())) && SUCCEEDED(frame->Commit()) && SUCCEEDED(encoder->Commit()), "PNG帧写入失败");
+        frame->Release(); encoder->Release(); stream->Release(); factory->Release();
+    } else {
+        std::ofstream output(path, std::ios::binary);
+        for (UINT row = 0; row < height; ++row)
+            output.write(reinterpret_cast<const char*>(mapped.pData) + row * mapped.RowPitch, width * 4);
+    }
     g_pd3dDeviceContext->Unmap(staging, 0);
     staging->Release();
 }
@@ -46,8 +73,11 @@ void SaveReplayPixels(ID3D11Texture2D* texture, const std::filesystem::path& pat
 // 用真实安装字体及指定PV时间线离屏回放；不启动游戏、不修改游戏文件。
 int wmain(int argc, wchar_t** argv) {
     SetConsoleOutputCP(CP_UTF8);
+    CoInitializeEx(nullptr, COINIT_MULTITHREADED);
     try {
-        ReplayRequire(argc >= 2 && argc <= 5, "用法：lyric_performance_replay 结果目录 [字级缓存目录] [PVID] [截图毫秒列表]");
+        ReplayRequire(argc >= 2 && argc <= 6, "用法：lyric_performance_replay 结果目录 [字级缓存目录] [PVID] [截图毫秒列表或动画起止] [--animation]");
+        const bool animation = argc == 6 && std::wstring(argv[5]) == L"--animation";
+        ReplayRequire(argc != 6 || animation, "第六参数只能是--animation");
         const bool characterMode = argc >= 3;
         const int requestedPv = argc >= 4 ? std::stoi(argv[3]) : (characterMode ? 45 : 261);
         ReplayRequire(requestedPv > 0, "回放PVID必须为正整数");
@@ -102,8 +132,14 @@ int wmain(int argc, wchar_t** argv) {
         ID3D11Query* completed = nullptr;
         ReplayRequire(SUCCEEDED(g_pd3dDevice->CreateQuery(&queryDescription, &completed)), "图形同步查询创建失败");
         std::ofstream csv(outputRoot / "frames.csv");
+        std::ofstream states;
+        if (animation) {
+            states.open(outputRoot / "lyric-state.csv");
+            states << "frame,time_ms,line,lane,opacity,progress,clip_x,left,top,width,height\n" << std::fixed << std::setprecision(6);
+        }
         csv << "height,show_lyrics,time_ms,cpu_us,font_us,draw_us,submit_us,vertices,font_rebuilt\n" << std::fixed << std::setprecision(3);
         for (UINT height : { 1080U, 2160U }) {
+            if (animation && height != 1080) continue;
             const UINT width = height * 16 / 9;
             ImGui::GetIO().DisplaySize = ImVec2((float)width, (float)height);
             ImGui::GetIO().DeltaTime = 1.0f / 60;
@@ -121,6 +157,7 @@ int wmain(int argc, wchar_t** argv) {
             ReplayRequire(SUCCEEDED(g_pd3dDevice->CreateTexture2D(&description, nullptr, &texture)) &&
                 SUCCEEDED(g_pd3dDevice->CreateRenderTargetView(texture, nullptr, &target)), "离屏画布创建失败");
             for (bool show : { false, true }) {
+                if (animation && !show) continue;
                 lyrics.showLyrics = show;
                 double maximum = 0, sum = 0;
                 int frames = 0, capturedLine = -1;
@@ -128,17 +165,26 @@ int wmain(int argc, wchar_t** argv) {
                 // 单曲截图覆盖新恢复行、行尾代理、后半段合组，以及45.84秒的上下轨状态面板。
                 std::vector<long> captures = {16600,17000,17500,18400,18850,19000,21000,23500,
                     37800,38600,40000,41000,44000,45840,53500,56700,60500,67300,73500,80400,158500,161500};
-                if (argc == 5) {
+                if (argc >= 5) {
                     captures.clear();
                     std::wstringstream values(argv[4]);
                     std::wstring value;
                     while (std::getline(values, value, L',')) captures.push_back(std::stol(value));
                     ReplayRequire(!captures.empty(), "截图时刻列表为空");
                 }
-                for (long time = 0; time <= (characterMode ? 24000 : 245500); time += (characterMode ? 20 : 100)) timestamps.push_back(time);
-                if (characterMode) timestamps.insert(timestamps.end(), captures.begin(), captures.end());
-                for (const auto& line : lyrics.lyricTimeline)
-                    for (long delta : { -16L, 0L, 16L, 250L, 500L }) timestamps.push_back((std::max)(0L, line.startMs + delta));
+                if (animation) {
+                    ReplayRequire(captures.size() == 2 && captures[1] > captures[0], "动画需要递增的开始,结束毫秒");
+                    for (long frame = 0; ; ++frame) {
+                        const long time = captures[0] + (long)std::llround(frame * 1000.0 / 60);
+                        if (time > captures[1]) break;
+                        timestamps.push_back(time);
+                    }
+                } else {
+                    for (long time = 0; time <= (characterMode ? 24000 : 245500); time += (characterMode ? 20 : 100)) timestamps.push_back(time);
+                    if (characterMode) timestamps.insert(timestamps.end(), captures.begin(), captures.end());
+                    for (const auto& line : lyrics.lyricTimeline)
+                        for (long delta : { -16L, 0L, 16L, 250L, 500L }) timestamps.push_back((std::max)(0L, line.startMs + delta));
+                }
                 std::sort(timestamps.begin(), timestamps.end());
                 timestamps.erase(std::unique(timestamps.begin(), timestamps.end()), timestamps.end());
                 for (long time : timestamps) {
@@ -157,7 +203,7 @@ int wmain(int argc, wchar_t** argv) {
                     const double fontEnd = ReplayNowUs();
                     ImGui_ImplDX11_NewFrame();
                     ImGui::NewFrame();
-                    lyrics.showGUI = characterMode && time == 45840;
+                    lyrics.showGUI = !animation && characterMode && time == 45840;
                     lyrics.OnImGUI();
                     ImGui::Render();
                     const double drawEnd = ReplayNowUs();
@@ -173,7 +219,24 @@ int wmain(int argc, wchar_t** argv) {
                     // 每帧等 GPU 完成放在计时之外，避免无 Present 的回放积压几千帧。
                     g_pd3dDeviceContext->End(completed);
                     while (g_pd3dDeviceContext->GetData(completed, nullptr, 0, 0) == S_FALSE) SwitchToThread();
-                    if (show && (characterMode ? (std::find(captures.begin(), captures.end(), time) != captures.end())
+                    if (animation) {
+                        const auto& layouts = lyrics.GetRenderLayouts();
+                        for (size_t i = 0; i < lyrics.lyricTimeline.size(); ++i) {
+                            const auto& line = lyrics.lyricTimeline[i]; const auto& layout = layouts[i];
+                            const float opacity = GetLyricFadeOpacity(time, layout.fadeInStartMs, line.endMs, layout.nextSameLaneStartMs);
+                            if (opacity <= 0) continue;
+                            const auto geometry = lyrics.GetRenderGeometry(line, layout.lane);
+                            const auto& timing = DisplayedCharacterTiming(line);
+                            const float progress = timing.timed ? GetCharacterTimingWipeProgress(line, time, geometry.textSize.x)
+                                : GetKtvWipeProgress(time, line.displayTiming.ready ? line.displayTiming.startMs : line.startMs,
+                                    line.displayTiming.ready ? line.displayTiming.endMs : line.endMs);
+                            states << frames-1 << ',' << time << ',' << i+1 << ',' << layout.lane << ',' << opacity << ',' << progress << ','
+                                << geometry.position.x + geometry.textSize.x * progress << ',' << geometry.position.x << ',' << geometry.position.y << ','
+                                << geometry.textSize.x << ',' << geometry.textSize.y << '\n';
+                        }
+                        wchar_t imageName[64]{}; swprintf_s(imageName, L"frame-%06d.png", frames-1);
+                        SaveReplayPixels(texture, outputRoot / imageName, width, height);
+                    } else if (show && (characterMode ? (std::find(captures.begin(), captures.end(), time) != captures.end())
                         : (time == 12500 || time == 13300 || time == 20500 || time == 31700)))
                         SaveReplayPixels(texture, outputRoot / (std::to_string(height) + "-" + std::to_string(time) + ".rgba"), width, height);
                 }

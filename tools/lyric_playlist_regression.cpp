@@ -41,6 +41,121 @@ void Require(bool condition, const char* description) {
     if (!condition) throw std::runtime_error(description);
 }
 
+// 离线逐段审计实际生产显示副本，检查顺序、可见速度及Dear已验收基线保持。
+// 用等效正文宽度连续求值，模拟每帧裁剪边界而不依赖上一帧状态。
+double CharacterDisplayAdvance(const CharacterLineTiming& timing, long time) {
+    double advance = 0;
+    for (const auto& span : timing.spans) {
+        const double progress = EvaluateCharacterTimingSpan(span, time);
+        advance += span.length * progress;
+        if (progress < 1) break;
+    }
+    return advance;
+}
+
+// 全行60Hz及所有运动边界前后1ms扫描，检测倒退、瞬跳及超出显示速度。
+void VerifyCharacterAnimation(const LyricLine& line) {
+    const auto& d = line.displayTiming;
+    if (!d.ready || !d.timing.timed) return;
+    std::vector<long> samples{d.startMs, d.endMs};
+    for (long frame = 0; ; ++frame) {
+        const long time = d.startMs + (long)std::llround(frame * 1000.0 / 60);
+        if (time > d.endMs) break;
+        samples.push_back(time);
+    }
+    for (const auto& span : d.timing.spans) for (const auto& step : span.steps)
+        for (long time : {step.startMs-1, step.startMs, step.startMs+1, step.endMs-1, step.endMs, step.endMs+1})
+            if (time >= d.startMs && time <= d.endMs) samples.push_back(time);
+    for (const auto& ruby : d.timing.rubies)
+        for (long time : {ruby.startMs-1, ruby.startMs, ruby.startMs+1, ruby.endMs-1, ruby.endMs, ruby.endMs+1})
+            if (time >= d.startMs && time <= d.endMs) samples.push_back(time);
+    std::sort(samples.begin(), samples.end()); samples.erase(std::unique(samples.begin(), samples.end()), samples.end());
+    double before = CharacterDisplayAdvance(d.timing, samples.front());
+    for (size_t i = 1; i < samples.size(); ++i) {
+        const double after = CharacterDisplayAdvance(d.timing, samples[i]);
+        Require(after + .00002 >= before && after-before <= (samples[i]-samples[i-1])/80.0 + .0001, "连续逐帧正文曲线仍有倒退或瞬跳");
+        before = after;
+    }
+    for (size_t group = 0; group < line.rubySpans.size(); ++group) {
+        double beforeRuby = 0;
+        for (size_t i = 0; i < samples.size(); ++i) {
+            double afterRuby = 0;
+            for (const auto& ruby : d.timing.rubies) if (ruby.span == group)
+                afterRuby += ruby.length * CharacterTimingFraction(samples[i], ruby.startMs, ruby.endMs);
+            if (i) Require(afterRuby + .00002 >= beforeRuby && afterRuby-beforeRuby <= (samples[i]-samples[i-1])/80.0 + .0001,
+                "连续逐帧注音曲线仍有倒退或瞬跳");
+            beforeRuby = afterRuby;
+        }
+    }
+}
+
+// 离线逐段审计实际生产显示副本，并同时检查整个运动过程而非少数截图。
+void VerifyCharacterDisplay(const std::vector<LyricLine>& lines, int pv, std::ostream& output, std::ostream& motions) {
+    long previousEnd = -1;
+    for (size_t i = 0; i < lines.size(); ++i) {
+        const auto& line = lines[i]; const auto& d = line.displayTiming;
+        if (!d.ready) continue;
+        VerifyCharacterAnimation(line);
+        Require(d.startMs >= previousEnd && d.endMs > d.startMs, "显示行仍有交叠或空窗");
+        previousEnd = d.endMs;
+        long rawStart = line.startMs, rawEnd = line.endMs;
+        if (line.characterTiming.timed) {
+            rawStart = line.characterTiming.spans.front().steps.front().startMs;
+            rawEnd = line.characterTiming.spans.back().steps.back().endMs;
+        }
+        if (d.timing.timed) {
+            for (const auto& span : d.timing.spans) for (const auto& s : span.steps) {
+                const long minimum = (long)std::ceil(80.0 * span.length * (s.to - s.from) / s.denominator);
+                Require(s.startMs >= d.startMs && s.endMs <= d.endMs && s.endMs - s.startMs >= minimum, "正文仍有超窗或过快扫描");
+            }
+            for (const auto& r : d.timing.rubies)
+                Require(r.startMs >= d.startMs && r.endMs <= d.endMs && r.endMs-r.startMs >= (long)(80*r.length), "注音仍有超窗或过快扫描");
+        }
+        if (pv == 45) Require(!d.adjusted && !d.capacityLimited && !d.maximumShiftMs, "Dear已验收的显示时间发生改变");
+        output << pv << '\t' << i+1 << '\t' << rawStart << '\t' << rawEnd << '\t'
+            << d.startMs << '\t' << d.endMs << '\t' << d.adjusted << '\t' << d.shortBody << '\t'
+            << d.shortRuby << '\t' << d.capacityLimited << '\t' << d.maximumShiftMs << '\t'
+            << line.characterTiming.timed << '\t' << d.timing.timed << '\n';
+        if (d.timing.timed) {
+            for (size_t a = 0; a < d.timing.spans.size(); ++a) for (size_t b = 0; b < d.timing.spans[a].steps.size(); ++b) {
+                const auto& original = line.characterTiming.spans[a].steps[b]; const auto& shown = d.timing.spans[a].steps[b];
+                motions << pv << '\t' << i+1 << "\t正文\t" << a+1 << '\t' << b+1 << '\t'
+                    << original.startMs << '\t' << original.endMs << '\t' << shown.startMs << '\t' << shown.endMs << '\n';
+            }
+            for (size_t a = 0; a < d.timing.rubies.size(); ++a) {
+                const auto& original = line.characterTiming.rubies[a]; const auto& shown = d.timing.rubies[a];
+                motions << pv << '\t' << i+1 << "\t注音\t" << original.span+1 << '\t' << a+1 << '\t'
+                    << original.startMs << '\t' << original.endMs << '\t' << shown.startMs << '\t' << shown.endMs << '\n';
+            }
+        }
+    }
+}
+
+// 合成反例验证共享节点、容量拒绝、A隔离、重建幂等，以及随绝对时钟暂停/倒放。
+void VerifyCharacterDisplayRules() {
+    LyricLine first{0, 1000, u8"あい"}, next{1000, 2000, u8"う"};
+    first.characterTiming.timed = first.characterTiming.audioCtc = true;
+    first.characterTiming.spans = {{0, 1, "a", "character", {{100, 120, 0, 1, 1}}}, {1, 1, "i", "character", {{900, 1100, 0, 1, 1}}}};
+    first.characterTiming.rubies = {{0, 0, 1, 100, 120}};
+    next.characterTiming.timed = next.characterTiming.audioCtc = true;
+    next.characterTiming.spans = {{0, 1, "u", "character", {{950, 1500, 0, 1, 1}}}};
+    std::vector<LyricLine> lines{first, next}; BuildCharacterDisplayTiming(lines);
+    Require(lines[0].displayTiming.endMs == 1000 && lines[1].displayTiming.startMs == 1000, "相邻句未按换行点消除争抢");
+    const auto& span = lines[0].displayTiming.timing.spans[0]; const auto& ruby = lines[0].displayTiming.timing.rubies[0];
+    Require(span.steps[0].endMs-span.steps[0].startMs >= 80 && span.steps[0].startMs == ruby.startMs && span.steps[0].endMs == ruby.endMs, "正文注音共享节点不同步");
+    Require(lines[0].characterTiming.spans[0].steps[0].endMs == 120, "显示规则污染原始声学证据");
+    const float middle = EvaluateCharacterTimingSpan(span, (span.steps[0].startMs+span.steps[0].endMs)/2);
+    Require(middle > 0 && middle < 1 && EvaluateCharacterTimingSpan(span, 0) == 0 && EvaluateCharacterTimingSpan(span, 2000) == 1, "绝对时间/倒放求值异常");
+    const long shownEnd = span.steps[0].endMs; BuildCharacterDisplayTiming(lines);
+    Require(lines[0].displayTiming.timing.spans[0].steps[0].endMs == shownEnd, "重复重建造成累积漂移");
+    std::vector<LyricLine> noAudio{first}; noAudio[0].characterTiming.audioCtc = false; BuildCharacterDisplayTiming(noAudio);
+    Require(!noAudio[0].displayTiming.ready, "显示规则修改A口型");
+    std::vector<LyricLine> tooShort{first}; tooShort[0].startMs = 100; tooShort[0].endMs = 120;
+    tooShort[0].characterTiming.spans.resize(1); tooShort[0].characterTiming.rubies.clear(); BuildCharacterDisplayTiming(tooShort);
+    Require(tooShort[0].displayTiming.capacityLimited && !tooShort[0].displayTiming.timing.timed, "不足窗口伪称逐字速度通过");
+    std::cout << "通过：显示副本、行间顺序、短字速度、注音同步、A隔离、绝对时间与容量降级。\n";
+}
+
 // 检查缓存与共享算法一致，并覆盖调字号、切换轨道、重建字体及曲内预告变化。
 void VerifyRenderCache(LyricManager& manager) {
     ImGui::CreateContext();
@@ -349,6 +464,16 @@ int main(int argc, char** argv) {
         if (argc > 1) {
             const std::filesystem::path batch(argv[1]);
             size_t checked = 0, totalTimed = 0;
+            std::ofstream displayAudit, motionAudit;
+            if (argc > 3 && std::string(argv[2]) == "--display-audit") {
+                displayAudit.open(argv[3], std::ios::binary | std::ios::trunc);
+                Require((bool)displayAudit, "不能创建显示审计输出文件");
+                motionAudit.open(std::string(argv[3])+".motions.tsv", std::ios::binary | std::ios::trunc);
+                Require((bool)motionAudit, "不能创建逐段显示审计");
+                displayAudit << "曲号\t行号\t原始开始\t原始结束\t显示开始\t显示结束\t调整\t正文短段\t注音短段\t容量降级\t最大移动毫秒\t原始逐字\t显示逐字\n";
+                motionAudit << "曲号\t行号\t类型\t跨度\t段号\t原始开始\t原始结束\t显示开始\t显示结束\n";
+                VerifyCharacterDisplayRules();
+            }
             for (const auto& file : std::filesystem::directory_iterator(batch)) {
                 const auto name = file.path().filename().string();
                 const std::string suffix = ".timing.tsv";
@@ -367,10 +492,11 @@ int main(int argc, char** argv) {
                     totalTimed += timed; ++line;
                 }
                 Require(line == manager.lyricTimeline.size(), "曲库字级行数不符"); ++checked;
+                if (displayAudit.is_open()) VerifyCharacterDisplay(manager.lyricTimeline, selector.PVID, displayAudit, motionAudit);
             }
             if (checked) std::cout << "通过：生产加载器核对" << checked << "首字级文件及" << totalTimed << "行可用状态。\n";
         }
-        if (argc > 2) VerifyAudioSchemeSwitch(manager, selector, root, argv[1], argv[2]);
+        if (argc > 2 && std::string(argv[2]) != "--display-audit") VerifyAudioSchemeSwitch(manager, selector, root, argv[1], argv[2]);
         return 0;
     }
     catch (const std::exception& error) {

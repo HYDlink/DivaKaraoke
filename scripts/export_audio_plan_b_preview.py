@@ -2,6 +2,7 @@
 # -*- coding: utf-8 -*-
 """将方案B完整声学候选导成独立v4游戏试验旁路，保留方案A。"""
 import json
+import re
 from pathlib import Path
 import shutil
 import sys
@@ -22,12 +23,41 @@ def clusters(text: str) -> list[str]:
     return result
 
 
+def uncertain_short_boundaries(item: dict, audio: dict) -> dict[int, str]:
+    """仅把一两帧的纯元音/促音内部界设为未知，不拉长或改写原始声学时刻。"""
+    units, original = audio["kana_units"], item["reading_units"]
+    frame = audio.get("yohane_ratio_ms", audio.get("nominal_frame_stride_ms", 20))
+    word_ends, count = set(), 0
+    for word in re.findall("[a-z']+", item["romaji"].lower()):
+        count += len(word)
+        word_ends.add(count)
+    ends, count = [], 0
+    for unit in original:
+        count += len(unit["roman"])
+        ends.append(count)
+    result = {}
+    for i, unit in enumerate(units):
+        if unit["end_ms"] - unit["start_ms"] > frame * 2.01:
+            continue
+        if i and unit["roman"] in "aiueo" and len(unit["roman"]) == 1:
+            previous = units[i - 1]
+            same_vowel = previous["roman"][-1:] == unit["roman"]
+            same_word = ends[i - 1] not in word_ends
+            if unit["start_ms"] - previous["end_ms"] <= frame * 2.01 and previous["roman"][-1:] in set("aiueo") and (same_vowel or same_word):
+                result[i] = "一两帧纯元音与前音连读，显示内部边界未知"
+        if unit["kana"] == "っ" and i + 1 < len(units) and ends[i] not in word_ends:
+            if units[i + 1]["start_ms"] - unit["end_ms"] <= frame * 2.01:
+                result[i + 1] = "一两帧促音与后音组成显示簇，保留原促音"
+    return result
+
+
 def compile_row(row: dict, item: dict, audio: dict) -> dict:
     """依据来源消费和原token时段构造正文及Ruby，不按整行或汉字数均分。"""
     units = audio["kana_units"]
     if [(u["kana"], u["roman"]) for u in units] != [(u["kana"], u["roman"]) for u in item["reading_units"]]:
         raise ValueError("声学假名未完整对应原读音。")
     spans, rubies = [], []
+    uncertain = uncertain_short_boundaries(item, audio)
     for segment in item["reading_segments"]:
         first, last = segment["first_unit"], segment["last_unit"]
         if first == last:
@@ -45,8 +75,25 @@ def compile_row(row: dict, item: dict, audio: dict) -> dict:
         for position, length, begin, end in groups:
             spans.append({"start": position, "length": length, "reading": "".join(u["kana"] for u in units[begin:end]),
                           "granularity": "character" if length == 1 else "cluster" if end - begin == 1 else "group",
+                          "_first_unit": begin, "_last_unit": end,
                           "steps": [{"start_ms": round(units[i]["start_ms"]), "end_ms": round(units[i]["end_ms"]),
                                      "from": i - begin, "to": i - begin + 1, "denominator": end - begin, "basis": "audio_ctc"} for i in range(begin, end)]})
+    joined = []
+    for span in spans:
+        if joined and span["_first_unit"] in uncertain and joined[-1]["start"] + joined[-1]["length"] == span["start"]:
+            previous = joined[-1]
+            previous["length"] += span["length"]
+            previous["reading"] += span["reading"]
+            previous["_last_unit"] = span["_last_unit"]
+            previous["granularity"] = "group"
+        else:
+            joined.append(span)
+    spans = joined
+    for span in spans:
+        begin, end = span.pop("_first_unit"), span.pop("_last_unit")
+        cuts = [begin] + [i for i in range(begin + 1, end) if i not in uncertain] + [end]
+        span["steps"] = [{"start_ms": round(units[a]["start_ms"]), "end_ms": round(units[b - 1]["end_ms"]),
+                          "from": a - begin, "to": b - begin, "denominator": end - begin, "basis": "audio_ctc"} for a, b in zip(cuts, cuts[1:])]
     for number, ruby in enumerate(item["ruby_spans"], 1):
         matches = [s for s in item["reading_segments"] if (s["start"], s["length"]) == (ruby["start"], ruby["length"])]
         if len(matches) != 1:
@@ -57,10 +104,12 @@ def compile_row(row: dict, item: dict, audio: dict) -> dict:
         if source.reading.phonetic_key(combined) != source.reading.phonetic_key(ruby["ruby"]) or fmt.utf16_length(combined) != fmt.utf16_length(ruby["ruby"]):
             raise ValueError("Ruby发音单元无法完整消费。")
         cursor = 0
-        for unit in selected:
-            length = fmt.utf16_length(unit["kana"])
-            rubies.append({"span": number, "start": cursor, "length": length, "start_ms": round(unit["start_ms"]),
-                           "end_ms": round(unit["end_ms"]), "basis": "audio_ctc"})
+        first, last = segment["first_unit"], segment["last_unit"]
+        cuts = [first] + [i for i in range(first + 1, last) if i not in uncertain] + [last]
+        for begin, end in zip(cuts, cuts[1:]):
+            length = fmt.utf16_length("".join(u["kana"] for u in units[begin:end]))
+            rubies.append({"span": number, "start": cursor, "length": length, "start_ms": round(units[begin]["start_ms"]),
+                           "end_ms": round(units[end - 1]["end_ms"]), "basis": "audio_ctc"})
             cursor += length
     covered = {i for span in spans for i in range(span["start"], span["start"] + span["length"])}
     cursor = 0
@@ -74,7 +123,8 @@ def compile_row(row: dict, item: dict, audio: dict) -> dict:
             if step["start_ms"] < previous or step["end_ms"] <= step["start_ms"] or step["end_ms"] > row["end_ms"] + 1000:
                 raise ValueError("声学时段不单调、为空或超出显式音频缓冲范围。")
             previous = step["end_ms"]
-    return {"line": row["line"], "text": row["text"], "start_ms": row["start_ms"], "end_ms": row["end_ms"], "mode": "timed", "spans": spans, "rubies": rubies}
+    return {"line": row["line"], "text": row["text"], "start_ms": row["start_ms"], "end_ms": row["end_ms"], "mode": "timed", "spans": spans, "rubies": rubies,
+            "display_uncertain_boundaries": uncertain}
 
 
 def export(root: Path, cache: Path, output: Path) -> dict:

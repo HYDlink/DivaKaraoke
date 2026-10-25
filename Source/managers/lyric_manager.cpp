@@ -212,13 +212,23 @@ void DrawKtvRubySpans(
 
 // 随既有行几何失效一起缓存正文跨度与Ruby单元，帧内只求时间和裁剪位置。
 void PrepareCharacterTimingGeometry(const LyricLine& line, ImFont* font, float fontSize) {
-    const auto& timing = line.characterTiming;
+    const auto& timing = DisplayedCharacterTiming(line);
     if (!timing.timed) return;
     for (const auto& span : timing.spans) {
         const char* begin = FindKtvUtf8Boundary(line.text.c_str(), span.start);
         const char* end = FindKtvUtf8Boundary(line.text.c_str(), span.start + span.length);
         span.left = font->CalcTextSizeA(fontSize, FLT_MAX, 0, line.text.c_str(), begin).x;
         span.width = font->CalcTextSizeA(fontSize, FLT_MAX, 0, begin, end).x;
+    }
+    // B的行尾纯标点随最后发音一起填色；不增加发音或延长时间，A的已验收样式保持。
+    if (timing.audioCtc && !timing.spans.empty()) {
+        const auto& last = timing.spans.back();
+        const auto text = CharacterTimingWide(line.text);
+        const size_t end = last.start + last.length;
+        if (end < text.size() && std::all_of(text.begin() + end, text.end(), IsCharacterTimingDecoration)) {
+            const char* begin = FindKtvUtf8Boundary(line.text.c_str(), last.start);
+            last.width = font->CalcTextSizeA(fontSize, FLT_MAX, 0, begin).x;
+        }
     }
     timing.rubyGeometry.resize(line.rubySpans.size());
     for (size_t group = 0; group < line.rubySpans.size(); ++group) {
@@ -252,7 +262,7 @@ void PrepareCharacterTimingGeometry(const LyricLine& line, ImFont* font, float f
 
 // 单声部正文保持一条裁剪边界，字间空档停止、同字多音节按各自时长变速。
 float GetCharacterTimingWipeProgress(const LyricLine& line, long time, float lineWidth) {
-    const auto& spans = line.characterTiming.spans;
+    const auto& spans = DisplayedCharacterTiming(line).spans;
     if (lineWidth <= 0 || spans.empty()) return 0;
     float x = 0;
     for (const auto& span : spans) {
@@ -269,6 +279,8 @@ float GetCharacterTimingWipeProgress(const LyricLine& line, long time, float lin
 const char* CharacterTimingModeText(const LyricLine& line, bool enabled) {
     if (!enabled) return u8"整句渐变（逐字关闭）";
     if (!line.characterTiming.timed) return u8"整句渐变（未匹配）";
+    if (line.displayTiming.ready && line.displayTiming.capacityLimited) return u8"B显示窗不足：连续整句（精度未验收）";
+    if (line.displayTiming.ready && line.displayTiming.adjusted) return u8"B音频候选＋显示顺序/速度约束";
     if (line.characterTiming.audioCtc) return u8"B音频逐字/词组（候选待验收）";
     if (line.characterTiming.mouthLead) return line.characterTiming.displayTail
         ? u8"逐字/词组（起唱先于换行，行尾随显示）" : u8"逐字/词组（起唱先于换行）";
@@ -281,7 +293,7 @@ const char* CharacterTimingModeText(const LyricLine& line, bool enabled) {
 // Ruby独立按每个假名的时段裁剪，复用原词组排版及完整配色。
 void DrawCharacterTimedRuby(ImDrawList* list, ImFont* font, const ImVec2& position, const LyricLine& line,
     const KtvTextStyle& before, const KtvTextStyle& after, long time) {
-    const auto& timing = line.characterTiming;
+    const auto& timing = DisplayedCharacterTiming(line);
     const auto clipMin = list->GetClipRectMin(), clipMax = list->GetClipRectMax();
     for (size_t group = 0; group < line.rubySpans.size(); ++group) {
         const auto& geometry = timing.rubyGeometry[group];
@@ -441,7 +453,7 @@ void DrawKtvLine(ImDrawList* drawList, const LyricLine& line, int lane, float pr
 	const ImVec2 size = geometry.textSize;
 	const ImVec2 position = geometry.position;
     const bool timed = LyricManager_Inst.characterTimingEnabled && LyricManager_Inst.ktvWipeEnabled
-        && line.characterTiming.timed && timestampMs != LONG_MIN;
+        && DisplayedCharacterTiming(line).timed && timestampMs != LONG_MIN;
     if (timed) progress = GetCharacterTimingWipeProgress(line, timestampMs, size.x);
 	const KtvTextStyle defaultBefore = { LyricManager_Inst.ktvBeforeFillColor, LyricManager_Inst.ktvBeforeStrokeColor, LyricManager_Inst.ktvBeforeShadowColor };
 	const KtvTextStyle defaultAfter = { LyricManager_Inst.ktvAfterFillColor, LyricManager_Inst.ktvAfterStrokeColor, LyricManager_Inst.ktvAfterShadowColor };
@@ -662,13 +674,14 @@ bool LyricManager::LoadSingerSidecar(const std::wstring& filename) {
 
 // 加载时核对正文、Ruby和完整行合同，异常只撤销字级时间，保留原行级功能。
 bool LyricManager::LoadCharacterTimingSidecar(const std::wstring& filename, const std::wstring& srt, const std::wstring& ruby) {
-    for (auto& line : lyricTimeline) line.characterTiming = {};
+    for (auto& line : lyricTimeline) { line.characterTiming = {}; line.displayTiming = {}; }
     std::error_code sizeError;
     const auto fileSize = std::filesystem::file_size(filename, sizeError);
     if (sizeError || fileSize > 8 * 1024 * 1024) return false;
     std::ifstream input(std::filesystem::path(filename), std::ios::binary);
     if (!input) return false;
     if (!ReadCharacterTiming(input, loadedPvid, lyricTimeline, CharacterTimingFileHash(srt), CharacterTimingFileHash(ruby))) return false;
+    BuildCharacterDisplayTiming(lyricTimeline);
     ClearRenderCache();
     size_t count = 0;
     for (const auto& line : lyricTimeline) count += line.characterTiming.timed ? 1 : 0;
@@ -679,7 +692,7 @@ bool LyricManager::LoadCharacterTimingSidecar(const std::wstring& filename, cons
 // 只替换时间数据并清除相关几何缓存，不重启PV或改变播放位置。
 bool LyricManager::ReloadSelectedCharacterTiming() {
     ClearRenderCache();
-    for (auto& line : lyricTimeline) line.characterTiming = {};
+    for (auto& line : lyricTimeline) { line.characterTiming = {}; line.displayTiming = {}; }
     if (loadedPvid < 0 || lyricTimeline.empty()) return false;
     const std::wstring prefix = L"lyrics\\PV" + (loadedPvid < 10 ? std::wstring(L"00") : loadedPvid < 100 ? std::wstring(L"0") : std::wstring()) + std::to_wstring(loadedPvid);
     return LoadCharacterTimingSidecar(FullPathInDllFolder(prefix + (audioCharacterTimingEnabled ? L".timing.audio.tsv" : L".timing.tsv")),
@@ -1032,9 +1045,14 @@ void LyricManager::OnImGUI() {
             ReloadSelectedCharacterTiming();
         ImGui::TextUnformatted(audioCharacterTimingEnabled ? u8"当前方案B：独立音频候选，未解行整句回退" : u8"当前方案A：口型时间");
         if (characterTimingEnabled) {
-            size_t timedLines = 0;
-            for (const auto& row : lyricTimeline) timedLines += row.characterTiming.timed ? 1 : 0;
-            ImGui::Text(u8"当前曲目字级可用：%zu/%zu行", timedLines, lyricTimeline.size());
+            size_t timedLines = 0, displayLines = 0, limitedLines = 0;
+            for (const auto& row : lyricTimeline) {
+                timedLines += row.characterTiming.timed ? 1 : 0;
+                displayLines += DisplayedCharacterTiming(row).timed ? 1 : 0;
+                limitedLines += row.displayTiming.capacityLimited ? 1 : 0;
+            }
+            ImGui::Text(u8"当前曲目候选：%zu/%zu行；逐字显示：%zu行", timedLines, lyricTimeline.size(), displayLines);
+            if (limitedLines) ImGui::Text(u8"显示窗不足：%zu行使用连续整句，单独列入报告", limitedLines);
             ImGui::TextWrapped(u8"可用行分散于全曲，包含词组代理；不代表前若干句连续可用。");
             const long now = CurrentTimestampMs();
             const auto& layouts = GetRenderLayouts();
@@ -1125,7 +1143,10 @@ void LyricManager::OnImGUI() {
 				const KtvLineLayout& layout = layouts[index];
 				const float opacity = GetLyricFadeOpacity(timestampMs, layout.fadeInStartMs, line.endMs, layout.nextSameLaneStartMs);
 				if (opacity <= 0.0f) continue;
-				const float progress = ktvWipeEnabled ? GetKtvWipeProgress(timestampMs, line.startMs, line.endMs) : 0.0f;
+				const bool constrained = characterTimingEnabled && line.displayTiming.ready;
+                const float progress = ktvWipeEnabled ? GetKtvWipeProgress(timestampMs,
+                    constrained ? line.displayTiming.startMs : line.startMs,
+                    constrained ? line.displayTiming.endMs : line.endMs) : 0.0f;
 				DrawKtvLine(drawList, line, layout.lane, progress, opacity, timestampMs);
 			}
 		}

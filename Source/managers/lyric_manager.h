@@ -7,6 +7,7 @@
 #include <managers/ktv_geometry.h>
 #include <array>
 #include <managers/character_timing.h>
+#include <managers/character_display_timing.h>
 
 // 一个汉字词组对应的平假名 Ruby 标注，位置以原歌词的 Unicode 字符下标表示。
 struct RubySpan {
@@ -25,6 +26,8 @@ struct LyricLine {
     std::vector<std::string> singers;
     // 独立的字级时间，缺失或未解时仍使用原整句推进。
     CharacterLineTiming characterTiming;
+    // 仅B的显示顺序与可见时长副本，不覆盖原始声学或口型证据。
+    CharacterDisplayTiming displayTiming;
 };
 
 class LyricManager {

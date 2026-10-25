@@ -1,5 +1,13 @@
 # 方案B：GPU音频逐字批处理与23点接续
 
+## 最新显示修复（2026-10-26）
+
+全库新增显示顺序/扫描速度约束，5857处原交叠显示归零；8314行实际逐字显示、253行候选容量不足连续整句。原声学候选不改，Dear用户已验收效果保持。详情AUDIO_CHARACTER_DISPLAY.md；固定B覆盖含显示/原始区别。部署凭据artifacts/audio-plan-b-display-20261026/game-preview/deployment.json。
+
+## 最新试验：2026-10-26
+
+十首无原生人声双路线补扫及六图反馈修复已完成8567行生产加载验证；统一部署凭据artifacts/audio-plan-b-feedback-20261026/game-preview/deployment.json。优先测试PV045、PV809与PV261；Ctrl+G→Lyric保持方案B勾选。精度未验收，详情AUDIO_PLAN_B_FEEDBACK_20261026.md。
+
 2026-10-25，用户要求额度不足时直接开始本地批跑，并在本对话北京时间23:00一次性继续。
 
 ## 已实际启动
