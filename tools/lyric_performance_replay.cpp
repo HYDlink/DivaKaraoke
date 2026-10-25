@@ -3,6 +3,7 @@
 #include <chrono>
 #include <iomanip>
 #include <stdexcept>
+#include <sstream>
 // 只读检查生产时间线，不将测试入口加入游戏 DLL。
 #define private public
 #include <managers/lyric_manager.h>
@@ -42,12 +43,18 @@ void SaveReplayPixels(ID3D11Texture2D* texture, const std::filesystem::path& pat
     staging->Release();
 }
 
-// 用真实安装字体及 PV261 时间线离屏回放；不启动游戏、不修改游戏文件。
+// 用真实安装字体及指定PV时间线离屏回放；不启动游戏、不修改游戏文件。
 int wmain(int argc, wchar_t** argv) {
     SetConsoleOutputCP(CP_UTF8);
     try {
-        ReplayRequire(argc == 2 || argc == 3, "用法：lyric_performance_replay 结果目录 [PV045字级缓存目录]");
-        const bool characterMode = argc == 3;
+        ReplayRequire(argc >= 2 && argc <= 5, "用法：lyric_performance_replay 结果目录 [字级缓存目录] [PVID] [截图毫秒列表]");
+        const bool characterMode = argc >= 3;
+        const int requestedPv = argc >= 4 ? std::stoi(argv[3]) : (characterMode ? 45 : 261);
+        ReplayRequire(requestedPv > 0, "回放PVID必须为正整数");
+        wchar_t prefixBuffer[64]{};
+        swprintf_s(prefixBuffer, L"PV%03d", requestedPv);
+        const std::wstring prefix = prefixBuffer;
+        const std::string displayName = "PV" + std::to_string(requestedPv);
         const auto outputRoot = std::filesystem::absolute(argv[1]);
         std::filesystem::create_directories(outputRoot);
         const std::filesystem::path modRoot = L"E:/SteamLibrary/steamapps/common/Hatsune Miku Project DIVA Mega Mix Plus/mods/MMFreeLyrics";
@@ -66,26 +73,25 @@ int wmain(int argc, wchar_t** argv) {
         PvSelector selector{};
         // 设置面板与真实游戏一样需要准备画面资料；离屏宿主显式提供，避免读取空游戏指针。
         PVWaitScreenInfoStruct songInfo{};
-        songInfo.Name = characterMode ? "Dear" : "PV261";
+        songInfo.Name = displayName.c_str();
         PVWaitScreenInfo = &songInfo;
         DivaPlaybackStatus clock{};
         DivaPlaybackStatus2 playing{};
         pvsel = &selector; playbackStatus = &clock; playbackStatus2 = &playing;
-        selector.PVID = characterMode ? 45 : 261; playing.isPlaying = 1;
+        selector.PVID = requestedPv; playing.isPlaying = 1;
         lyrics.loadedPvid = selector.PVID;
         // 显式置为正在播放；枚举本身保持生产类的原私有可见性。
         lyrics.lyricDisplayStatus = static_cast<decltype(lyrics.lyricDisplayStatus)>(1);
         const auto cacheRoot = characterMode ? std::filesystem::path(argv[2]) : modRoot / L"lyrics";
-        const auto prefix = characterMode ? L"PV045" : L"PV261";
         const auto srtPath = cacheRoot / (std::wstring(prefix) + L".srt");
         const auto rubyPath = cacheRoot / (std::wstring(prefix) + L".ruby.tsv");
         ReplayRequire(lyrics.LoadExternalLyrics(srtPath.wstring()), "回放字幕加载失败");
         lyrics.LoadRubySidecar(rubyPath.wstring());
         if (characterMode) {
-            ReplayRequire(lyrics.LoadCharacterTimingSidecar((cacheRoot / L"PV045.timing.tsv").wstring(), srtPath.wstring(), rubyPath.wstring()), "回放字级时间加载失败");
+            ReplayRequire(lyrics.LoadCharacterTimingSidecar((cacheRoot / (prefix + L".timing.tsv")).wstring(), srtPath.wstring(), rubyPath.wstring()), "回放字级时间加载失败");
             lyrics.characterTimingEnabled = true;
         }
-        ReplayRequire(lyrics.lyricTimeline.size() == (characterMode ? 24 : 38), "回放时间线行数异常");
+        ReplayRequire(!lyrics.lyricTimeline.empty(), "回放时间线为空");
         ReplayRequire(SUCCEEDED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, 0, nullptr, 0,
             D3D11_SDK_VERSION, &g_pd3dDevice, nullptr, &g_pd3dDeviceContext)), "硬件 DX11 设备创建失败");
         ImGui_ImplDX11_Init(g_pd3dDevice, g_pd3dDeviceContext);
@@ -117,8 +123,15 @@ int wmain(int argc, wchar_t** argv) {
                 int frames = 0, capturedLine = -1;
                 std::vector<long> timestamps;
                 // 单曲截图覆盖新恢复行、行尾代理、后半段合组，以及45.84秒的上下轨状态面板。
-                const std::vector<long> captures = {16600,17000,17500,18400,18850,19000,21000,23500,
+                std::vector<long> captures = {16600,17000,17500,18400,18850,19000,21000,23500,
                     37800,38600,40000,41000,44000,45840,53500,56700,60500,67300,73500,80400,158500,161500};
+                if (argc == 5) {
+                    captures.clear();
+                    std::wstringstream values(argv[4]);
+                    std::wstring value;
+                    while (std::getline(values, value, L',')) captures.push_back(std::stol(value));
+                    ReplayRequire(!captures.empty(), "截图时刻列表为空");
+                }
                 for (long time = 0; time <= (characterMode ? 24000 : 245500); time += (characterMode ? 20 : 100)) timestamps.push_back(time);
                 if (characterMode) timestamps.insert(timestamps.end(), captures.begin(), captures.end());
                 for (const auto& line : lyrics.lyricTimeline)

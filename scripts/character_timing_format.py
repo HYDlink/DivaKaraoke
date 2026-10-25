@@ -47,7 +47,7 @@ def milliseconds(raw_time: int) -> int:
 
 
 def serialize(document: dict) -> str:
-    """将完整行合同及已编译的正文/Ruby推进段写成时间旁路v1。"""
+    """按文档指定的v1/v2/v3写入完整行合同及正文/Ruby绝对时间，不改行显示时间。"""
     records = [["META", document["schema_version"], document["pv_id"], len(document["lines"]), "ms", "utf16",
                 document["srt_sha256"], document["ruby_sha256"]]]
     for row in document["lines"]:

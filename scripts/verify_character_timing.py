@@ -12,6 +12,8 @@ import tempfile
 
 import build_character_timeline as generator
 import character_timing_format as fmt
+import mouth_event_model
+import learn_mouth_profiles
 from export_lyrics import generate_timing_cache, install, manifest_files, write_json
 from character_timing_format import alignment_evidence
 
@@ -33,8 +35,54 @@ def expect_failure(action, message: str) -> None:
     raise ValueError(message)
 
 
+def verify_event_candidates() -> None:
+    """验证读音语义去重和动画更新备选，确保首事件、重唱及中性重置不被吞掉。"""
+    candidate = {"source_start": 0, "source_end": 7, "source_fragment": "watashi", "evidence": "来源外来语"}
+    equivalent = {**candidate, "evidence": "正文固定唱法"}
+    require(generator.unique_reading_choice({"candidates": [candidate, equivalent]}) == candidate,
+            "相同发音的证据标签被误判为不同读音")
+    expect_failure(lambda: generator.unique_reading_choice({"candidates": [candidate, {**equivalent, "source_end": 8}]}),
+                   "不同来源消费范围被错误合并")
+    expect_failure(lambda: generator.unique_reading_choice({"candidates": [candidate, {**equivalent, "source_fragment": "watase"}]}),
+                   "真正不同的发音被错误合并")
+    fixed = generator.segment_units({"kind": "katakana", "text": "ハッピー"},
+                                    {"source_fragment": "happy", "source_start": 0, "source_end": 5})
+    require([u["kana"] for u in fixed] == ["は", "っ", "ぴ", "ー"]
+            and [u["vowel"] for u in fixed] == ["a", None, "i", "i"], "正文已知外来语的促音或长音未保留")
+    expect_failure(lambda: generator.segment_units({"kind": "latin", "text": "happy"},
+                   {"source_fragment": "happy", "source_start": 0, "source_end": 5}),
+                   "没有正文固定假名的英语被擅自当作日语读音")
+    events = [{"index": 0, "raw_time": 0, "branch": 0, "params": [0, 0, 0, 80, 600]}]
+    for number in range(180):
+        for value in (1000, 600):
+            index = len(events)
+            events.append({"index": index, "raw_time": index * 10000, "branch": 0,
+                           "params": [0, 0, number % 3, 80, value]})
+    # 同末参数的重复事件以及中性动作之后的首事件均是必须保留的反例。
+    for code in (2, 8, 2):
+        index = len(events)
+        events.append({"index": index, "raw_time": index * 10000, "branch": 0, "params": [0, 0, code, 80, 600]})
+    normalized, policies = mouth_event_model.normalize_updates(events)
+    retained = {e["index"] for e in normalized}
+    require(len(events) - len(normalized) == 180 and len(policies) == 1,
+            "跨姿态一致的连续参数更新模式未被识别")
+    require(0 in retained and all(e["index"] in retained for e in events[-3:]),
+            "首事件、真实重复或中性重置后的发音被合并")
+    unknown = [{**e, "params": e["params"][:4] + [-1]} for e in events]
+    require(mouth_event_model.normalize_updates(unknown)[0] == unknown, "无更新参数证据的事件被改写")
+    local_events = [{"params": [0, 0, code, 80, -1]} for code in (24, 31, 32, 25, 24, 31, 32, 25, 23, 23)]
+    cases = [{"pv_id": 999, "line": line, "units": generator.parse_units("kakikekokakikekokoko", 0),
+              "events": local_events} for line in (1, 2, 3)]
+    local, _ = learn_mouth_profiles.learn_local_unknown_profiles(cases, {})
+    require(local == {"999": {"23": "o"}}, "充分已知锚点下的本曲唯一编号未被复核")
+    require(not learn_mouth_profiles.learn_local_unknown_profiles(cases[:2], {})[0], "不足三句的编号被发布")
+    conflicting = cases + [{**cases[0], "line": 4, "units": generator.parse_units("kakikekokakikekokiki", 0)}]
+    require(not learn_mouth_profiles.learn_local_unknown_profiles(conflicting, {})[0], "本曲互相冲突的编号被强行归类")
+
+
 def verify(root: Path) -> dict:
     """在临时目录验证真实PV045、重复运行和导出安装，保留安装现场不变。"""
+    verify_event_candidates()
     original = ROOT / "artifacts/singer-full-export/cache"
     cache = root / "cache"
     cache.mkdir()

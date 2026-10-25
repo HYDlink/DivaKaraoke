@@ -1,5 +1,11 @@
 # 当前架构
 
+## 第三版第二轮离线推断（2026-10-25）
+
+build_character_timeline优先保留原始事件完整匹配，再尝试mouth_event_model识别的同姿态参数连续更新/短暂桥接；不能把所有更新强制合并。learn_mouth_profiles保留分曲交叉验证，未知编号在充分已知锚点下可作本PV三句唯一复核。多角色逐轨消费完整读音，不重判行歌手。相邻两句联合确认事件边界，首/中/尾解不唯一则回退；唯一的持续首事件可早于字幕显示窗。
+
+timing.tsv v3在v1/v2基础上增加mouth_lead_proxy，生产加载器只允许第一跨度第一段在1000ms内提前且结束晚于显示起点，Ruby首簇需独立标记。SRT全文/行起止与歌手保持，绝对时钟在换行时保留既有进度；逆向hooks和偏移未改。compare_character_timing逐行对比旧结果并排序近数量低覆盖曲；audit_adjacent_mouth_boundaries只输出诊断，不直接部署。详见CHARACTER_TIMING_ITERATION_2.md和CHARACTER_TIMING_FORMAT.md。
+
 ## 上游基线
 
 本项目基于 MMFreeLyrics 提交 `86ca9825bba1e3c6a84a48d05768de4d57288c18`。

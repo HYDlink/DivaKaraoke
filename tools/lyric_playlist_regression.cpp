@@ -126,6 +126,34 @@ void VerifyCharacterTiming(LyricManager& manager, PvSelector& selector, const st
     }
     // 使用多种独立破坏方式，覆盖指纹、版本、重复行、整数、基准单位与时间分数。
     std::vector<std::string> invalid;
+    // 显式v3才允许持续到显示窗内的提前首音；启动时直接恢复实际进度，不从零重新渐变。
+    auto lead = original;
+    // 精确改写夹具的一处字段，确保测试命中真实生产格式。
+    const auto replaceOnce = [](std::string& value, const std::string& before, const std::string& after) {
+        const auto position = value.find(before);
+        Require(position != std::string::npos, "提前首音夹具未命中字段");
+        value.replace(position, before.size(), after);
+    };
+    replaceOnce(lead, "META\t1\t45", "META\t3\t45");
+    replaceOnce(lead, "STEP\t1\t1\t1\t16344\t16729\t0\t1\t3\tmouth_proxy",
+        "STEP\t1\t1\t1\t16144\t16729\t0\t1\t3\tmouth_lead_proxy");
+    replaceOnce(lead, "RUBY\t1\t1\t0\t1\t16344\t16729\tmouth_proxy",
+        "RUBY\t1\t1\t0\t1\t16144\t16729\tmouth_lead_proxy");
+    WriteFixture(timingPath, lead);
+    Require(manager.LoadCharacterTimingSidecar(timingPath.wstring(), srt.wstring(), ruby.wstring()), "v3合法提前首音被拒绝");
+    const auto& leadLine = manager.lyricTimeline.front();
+    const float leadProgress = EvaluateCharacterTimingSpan(leadLine.characterTiming.spans.front(), leadLine.startMs);
+    Require(leadLine.startMs == 16244 && leadLine.characterTiming.mouthLead && leadProgress > 0 && leadProgress < 1.0f/3,
+        "提前首音改变了SRT或在显示窗开始时错误归零");
+    auto legacyLead = lead;
+    replaceOnce(legacyLead, "META\t3\t45", "META\t2\t45"); invalid.push_back(legacyLead);
+    auto tooEarly = lead;
+    replaceOnce(tooEarly, "\t16144\t", "\t15000\t"); invalid.push_back(tooEarly);
+    auto unmarked = lead;
+    replaceOnce(unmarked, "mouth_lead_proxy", "mouth_proxy"); invalid.push_back(unmarked);
+    auto ended = lead;
+    replaceOnce(ended, "STEP\t1\t1\t1\t16144\t16729", "STEP\t1\t1\t1\t16144\t16200"); invalid.push_back(ended);
+    std::cout << "通过：v3正文/Ruby提前首音、SRT显示窗保持、绝对进度，以及旧协议/超界/未标记/已结束拒绝。\n";
     invalid.push_back(original.substr(0, original.find('\n') + 1));
     invalid.push_back(original + "LINE\t1\t16244\t23355\tfallback\t错误\n");
     for (const auto& change : std::vector<std::pair<std::string,std::string>>{

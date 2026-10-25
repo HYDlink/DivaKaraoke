@@ -1,6 +1,6 @@
-# 字级时间旁路v1/v2
+# 字级时间旁路v1/v2/v3
 
-2026-10-25。对应生产读取器`Source/managers/character_timing.h`和编译器`scripts/character_timing_format.py`。读取器兼容v1/v2，新生成器输出v2。v1只接受mouth_proxy；v2另接受display_end_proxy，代表末段按SRT显示窗口完成，不代表声学终点。真实发声精度未验证。
+2026-10-25。对应生产读取器`Source/managers/character_timing.h`和编译器`scripts/character_timing_format.py`。读取器兼容v1/v2/v3。无提前首字的文件仍输出v2；需要提前首字时输出v3。v1只接受mouth_proxy；v2另接受display_end_proxy，代表末段按SRT显示窗口完成；v3再接受mouth_lead_proxy，保留先于换行的持续首口型。它们均不是声学精度测量。
 
 ## 基本合同
 
@@ -13,7 +13,7 @@ UTF-8无BOM、TAB分列、LF或CRLF行尾；所有时间均为歌曲绝对整数
 每行先`LINE`，再按正文顺序写`SPAN`及其所有`STEP`，最后写该行所有`RUBY`。编号从1开始；范围下标从0开始。
 
 ```text
-META    1或2  PVID  有效行数  ms  utf16  SRT_SHA256  RUBY_SHA256
+META    1或2或3  PVID  有效行数  ms  utf16  SRT_SHA256  RUBY_SHA256
 LINE    行号  SRT开始  SRT结束  timed或fallback  完整正文
 SPAN    行号  跨度ID  正文起点  正文长度  读音  character或group或cluster
 STEP    行号  跨度ID  段号  开始  结束  起始分子  结束分子  分母  mouth_proxy
@@ -27,7 +27,8 @@ RUBY    行号  Ruby跨度序号  读音起点  读音长度  开始  结束  mo
 - 全文、行起止、PVID、总行数、两份文件哈希全部匹配才接受。
 - `timed`行正文所有发声字符必须覆盖；明确无声的空格和标点允许留空。正文SPAN不能重叠或倒序。
 - 每个SPAN至少一个正时长STEP，进度从0完整单调到1；分母一致、整数分子衔接，段间可有空档。空档保持进度。
-- 相邻正文跨度时间不能重叠，加载时间必须在SRT行窗口内。v1及严格生成模式拒绝真实越界；v2的可选代理模式可在末段以display_end_proxy明确按显示行尾完成，审计保留原动画终点。它不是声学边界修复。
+- 相邻正文跨度时间不能重叠。v1/v2起点必须在SRT行窗口内；v2可在末段以display_end_proxy按显示行尾完成，审计保留原动画终点。v3仅允许第一SPAN的第一STEP以mouth_lead_proxy先于行开始，提前不超过1000ms、时刻非负，且该STEP结束必须晚于行开始；禁止已结束的口型、普通未标记越界或后续段提前。1000ms是搜索/格式边界，不是发声误差保证。
+- v3提前首字依旧使用原始歌曲绝对时钟求值，显示窗开始时可已部分填色；不截断起点、不从零重唱，不改LINE/SRT/歌手时间。若对应首个Ruby簇也提前，须有独立mouth_lead_proxy，正文也必须存在提前首段。提前过界、旧协议使用新标签或损坏整份文件均拒绝。
 - Ruby逐个显示跨度完整覆盖，不能重复或漏假名，不允许跨代理项对切分。其几何和进度独立于正文。
 - `fallback`行不允许携带部分启用的数据。损坏整份文件时整体回退，合法未解行只回退本行；SRT/Ruby和歌手身份保持。
 - 加载先解析临时容器，校验全部成功才提交；加载失败不留下上首或部分字级数据。

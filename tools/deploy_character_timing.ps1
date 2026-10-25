@@ -24,8 +24,9 @@ $entries = @(
 )
 foreach ($relative in @('scripts\export_lyrics.py','scripts\build_character_timeline.py','scripts\character_timing_format.py',
     'scripts\build_singer_timeline.py','scripts\extract_native_lyric_timeline.py','scripts\furigana_alignment.py','scripts\learn_mouth_profiles.py','scripts\summarize_character_timing.py',
+    'scripts\mouth_event_model.py','scripts\compare_character_timing.py','scripts\audit_adjacent_mouth_boundaries.py',
     'tools\build_character_timing.cmd','tools\deploy_character_timing.ps1',
-    'docs\CHARACTER_TIMING_USAGE.md','docs\CHARACTER_TIMING_FORMAT.md','docs\CHARACTER_TIMING_LIBRARY.md')) {
+    'docs\CHARACTER_TIMING_USAGE.md','docs\CHARACTER_TIMING_FORMAT.md','docs\CHARACTER_TIMING_LIBRARY.md','docs\CHARACTER_TIMING_ITERATION_2.md')) {
     $entries += @{Relative=$relative;Source=(Join-Path $projectRoot $relative)}
 }
 # 现有安装缓存由第二阶段保留，只同步新增时间与清单；旧源文件若变化则停止以免覆盖现场。

@@ -269,6 +269,8 @@ float GetCharacterTimingWipeProgress(const LyricLine& line, long time, float lin
 const char* CharacterTimingModeText(const LyricLine& line, bool enabled) {
     if (!enabled) return u8"整句渐变（逐字关闭）";
     if (!line.characterTiming.timed) return u8"整句渐变（未匹配）";
+    if (line.characterTiming.mouthLead) return line.characterTiming.displayTail
+        ? u8"逐字/词组（起唱先于换行，行尾随显示）" : u8"逐字/词组（起唱先于换行）";
     if (line.characterTiming.displayTail) return u8"逐字/词组（行尾随显示）";
     for (const auto& span : line.characterTiming.spans)
         if (span.granularity == "group") return u8"逐字/词组";
