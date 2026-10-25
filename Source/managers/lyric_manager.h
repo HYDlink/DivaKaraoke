@@ -93,6 +93,8 @@ private:
     bool LoadSingerSidecar(const std::wstring& filename);
     // 校验实际SRT/Ruby指纹后加载实验字级旁路，不重判行歌手。
     bool LoadCharacterTimingSidecar(const std::wstring& filename, const std::wstring& srt, const std::wstring& ruby);
+    // 按当前A/B选择仅重载时间旁路，保留歌曲时钟、正文、歌手和字体。
+    bool ReloadSelectedCharacterTiming();
     // 返回应用偏移后的当前播放时间（毫秒）。
     long CurrentTimestampMs();
     // 在时间线上查找当前正在显示的歌词行。
@@ -149,6 +151,8 @@ public:
     bool ktvWipeEnabled;
     // 实验口型逐字时间需由用户启用，未测发声精度不会默认替换原显示。
     bool characterTimingEnabled = false;
+    // A口型与B音频使用独立文件，可在曲中即时切换。
+    bool audioCharacterTimingEnabled = false;
     bool ktvPreviewEnabled;
 
     bool useExternalLyrics;

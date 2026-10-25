@@ -96,13 +96,19 @@ def read_wave(path: Path):
 def align_case(engine, modules, item: dict, waveform, romaji: str, label: str, offset_ms: float, output: Path) -> dict:
     """保存声学token与音节原始边界，负例也保留结果而不冒称成功。"""
     import numpy as np
+    import torch
     audio, lyrics_module, subtitles = modules
     lyrics = lyrics_module.Lyrics(romaji)
     tokens = engine.tokenize(lyrics.transcript)
     if any(engine.tokenizer.unk_token_id in sequence for sequence in tokens):
         raise ValueError("已知歌词含模型未知token，不能强行省略。")
+    if engine.device.type == "cuda":
+        torch.cuda.synchronize()
+        torch.cuda.reset_peak_memory_stats()
     started = time.perf_counter()
     emission, spans = engine.align(tokens, waveform, 16000)
+    if engine.device.type == "cuda":
+        torch.cuda.synchronize()
     elapsed = time.perf_counter() - started
     timed = subtitles.time_lyrics(lyrics, waveform, 16000, engine.tokenize, emission, spans)
     flattened = [span for word in spans for span in word]
@@ -127,13 +133,16 @@ def align_case(engine, modules, item: dict, waveform, romaji: str, label: str, o
               "audio_seconds": waveform.shape[1] / 16000, "tokens": token_rows, "syllables": syllables,
               "mean_token_score": float(np.mean([s["score"] for s in token_rows])),
               "acoustic_error_ms": None, "production_eligible": False}
+    if engine.device.type == "cuda":
+        result["gpu_peak_allocated_bytes"] = torch.cuda.max_memory_allocated()
     # 假名单元按自身实际罗马字token消费范围映射，不按字符数或整句时间均分。
-    unit_text = "".join(u["roman"] for u in item["mouth_units"])
+    reading_units = item.get("reading_units", item.get("mouth_units", []))
+    unit_text = "".join(u["roman"] for u in reading_units)
     target_text = "".join(lyrics.transcript)
     token_letters = [engine.tokenizer.convert_ids_to_tokens(span.token) for span in flattened]
     if label.startswith("vocal") and unit_text == target_text and token_letters == list(target_text):
         units, position = [], 0
-        for unit in item["mouth_units"]:
+        for unit in reading_units:
             length = len(unit["roman"])
             if length == 0:
                 raise ValueError("正常假名单元没有可消费的声学token。")
@@ -160,9 +169,15 @@ def run(args) -> dict:
     dependency_paths = [Path(__file__), args.input_manifest] + [args.source_dir / "yohane" / (name + ".py") for name in ("audio", "lyrics", "subtitles")]
     dependency_hashes = {str(path.resolve()): digest(path) for path in dependency_paths}
     torch.set_num_threads(4)
+    if args.device == "cuda" and not torch.cuda.is_available():
+        raise ValueError("明确要求GPU，但当前环境无法使用CUDA，拒绝静默退回CPU。")
     model, model_lock = prepare_model(args.model_dir.resolve(), args.download_model)
     modules = load_reviewed_core(args.source_dir.resolve())
     engine = modules[0].Wav2Vec2ForcedAligner(str(model))
+    if args.device != "auto" and str(engine.device) != args.device:
+        engine.device = torch.device(args.device)
+        engine.model.to(engine.device)
+    engine.model.eval()
     manifest_hash = digest(args.input_manifest)
     manifest = json.loads(args.input_manifest.read_text(encoding="utf-8"))
     rows = []
@@ -187,6 +202,8 @@ def run(args) -> dict:
               "model": model_lock, "yohane_revision": revision, "runner_sha256": digest(Path(__file__)),
               "core_files": {name: digest(args.source_dir / "yohane" / (name + ".py")) for name in ("audio", "lyrics", "subtitles")},
               "device": str(engine.device), "threads": torch.get_num_threads(),
+              "gpu_name": torch.cuda.get_device_name() if engine.device.type == "cuda" else None,
+              "gpu_peak_allocated_bytes": max((r.get("gpu_peak_allocated_bytes", 0) for r in rows), default=0),
               "dependencies": dependency_hashes,
               "versions": {name: importlib.metadata.version(name) for name in ("torch", "torchaudio", "transformers", "huggingface-hub")},
               "cases": [{k: r[k] for k in ("case", "runtime_line", "mean_token_score", "inference_seconds", "audio_seconds")} for r in rows],
@@ -211,6 +228,8 @@ def main() -> int:
     parser.add_argument("--output-dir", type=Path, required=True, help="实验结果目录，不得指定正式歌词目录")
     # 下载参数：首次运行显式允许从官方模型页下载权重，不上传音频。
     parser.add_argument("--download-model", action="store_true", help="首次下载并冻结日语卡拉OK模型")
+    # 设备参数：明确要求CUDA时不可因依赖问题静默退回CPU。
+    parser.add_argument("--device", choices=["auto", "cpu", "cuda"], default="auto", help="选择自动、CPU或CUDA设备")
     args = parser.parse_args()
     artifacts = Path(__file__).resolve().parents[1] / "artifacts"
     if any(not path.resolve().is_relative_to(artifacts) for path in (args.output_dir, args.model_dir)):

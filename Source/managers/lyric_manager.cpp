@@ -269,6 +269,7 @@ float GetCharacterTimingWipeProgress(const LyricLine& line, long time, float lin
 const char* CharacterTimingModeText(const LyricLine& line, bool enabled) {
     if (!enabled) return u8"整句渐变（逐字关闭）";
     if (!line.characterTiming.timed) return u8"整句渐变（未匹配）";
+    if (line.characterTiming.audioCtc) return u8"B音频逐字/词组（候选待验收）";
     if (line.characterTiming.mouthLead) return line.characterTiming.displayTail
         ? u8"逐字/词组（起唱先于换行，行尾随显示）" : u8"逐字/词组（起唱先于换行）";
     if (line.characterTiming.displayTail) return u8"逐字/词组（行尾随显示）";
@@ -496,6 +497,7 @@ Config& LyricManager::FromConfig(Config& cfg) {
 	ktvNativeWipeEstimateMs = cfg.ktvNativeWipeEstimateMs;
 	ktvWipeEnabled = cfg.ktvWipeEnabled;
     characterTimingEnabled = cfg.characterTimingEnabled;
+    audioCharacterTimingEnabled = cfg.audioCharacterTimingEnabled;
 	ktvPreviewEnabled = cfg.ktvPreviewEnabled;
 	ImGui::GetStyle().WindowBorderSize = cfg.WindowBorderSize;
 	ImGui::GetStyle().WindowRounding = cfg.WindowRounding;
@@ -528,6 +530,7 @@ Config& LyricManager::ToConfig(Config& cfg) {
 	cfg.ktvNativeWipeEstimateMs = ktvNativeWipeEstimateMs;
 	cfg.ktvWipeEnabled = ktvWipeEnabled;
     cfg.characterTimingEnabled = characterTimingEnabled;
+    cfg.audioCharacterTimingEnabled = audioCharacterTimingEnabled;
 	cfg.ktvPreviewEnabled = ktvPreviewEnabled;
 	cfg.WindowBorderSize = ImGui::GetStyle().WindowBorderSize;
 	cfg.WindowRounding = ImGui::GetStyle().WindowRounding;
@@ -669,8 +672,18 @@ bool LyricManager::LoadCharacterTimingSidecar(const std::wstring& filename, cons
     ClearRenderCache();
     size_t count = 0;
     for (const auto& line : lyricTimeline) count += line.characterTiming.timed ? 1 : 0;
-    LOG(L"已加载实验口型字级时间：%zu/%zu行；真实发声精度未验证。", count, lyricTimeline.size());
+    LOG(L"已加载实验字级时间：%zu/%zu行；真实发声精度未验证。", count, lyricTimeline.size());
     return true;
+}
+
+// 只替换时间数据并清除相关几何缓存，不重启PV或改变播放位置。
+bool LyricManager::ReloadSelectedCharacterTiming() {
+    ClearRenderCache();
+    for (auto& line : lyricTimeline) line.characterTiming = {};
+    if (loadedPvid < 0 || lyricTimeline.empty()) return false;
+    const std::wstring prefix = L"lyrics\\PV" + (loadedPvid < 10 ? std::wstring(L"00") : loadedPvid < 100 ? std::wstring(L"0") : std::wstring()) + std::to_wstring(loadedPvid);
+    return LoadCharacterTimingSidecar(FullPathInDllFolder(prefix + (audioCharacterTimingEnabled ? L".timing.audio.tsv" : L".timing.tsv")),
+        FullPathInDllFolder(prefix + L".srt"), FullPathInDllFolder(prefix + L".ruby.tsv"));
 }
 
 // 歌手配色使用独立文件，兼容旧配置并逐项拒绝不合法的新颜色。
@@ -907,8 +920,7 @@ void LyricManager::OnLyricsBegin() {
 			const std::wstring singerFilename = FullPathInDllFolder(L"lyrics\\" + std::wstring(buffer) + L".singers.tsv");
 			if (!LoadSingerSidecar(singerFilename))
 				LOG(L"未加载有效歌手标记，本首未标记行使用默认颜色。");
-            const std::wstring timingFilename = FullPathInDllFolder(L"lyrics\\" + std::wstring(buffer) + L".timing.tsv");
-            if (!LoadCharacterTimingSidecar(timingFilename, filename, rubyFilename))
+            if (!ReloadSelectedCharacterTiming())
                 LOG(L"没有有效字级时间，本首沿用整句渐变。");
 			return;
 		}
@@ -1015,7 +1027,10 @@ void LyricManager::OnImGUI() {
 		ImGui::Separator();
 		ImGui::Text("KTV Wipe Style");
 		ImGui::Checkbox("Enable left-to-right wipe", &ktvWipeEnabled);
-        ImGui::Checkbox(u8"实验逐字填唱（口型时间）", &characterTimingEnabled);
+        ImGui::Checkbox(u8"实验逐字填唱", &characterTimingEnabled);
+        if (ImGui::Checkbox(u8"方案B：音频对齐（取消回到A口型）", &audioCharacterTimingEnabled))
+            ReloadSelectedCharacterTiming();
+        ImGui::TextUnformatted(audioCharacterTimingEnabled ? u8"当前方案B：独立音频候选，未解行整句回退" : u8"当前方案A：口型时间");
         if (characterTimingEnabled) {
             size_t timedLines = 0;
             for (const auto& row : lyricTimeline) timedLines += row.characterTiming.timed ? 1 : 0;

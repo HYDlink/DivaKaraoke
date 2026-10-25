@@ -90,6 +90,9 @@ int wmain(int argc, wchar_t** argv) {
         if (characterMode) {
             ReplayRequire(lyrics.LoadCharacterTimingSidecar((cacheRoot / (prefix + L".timing.tsv")).wstring(), srtPath.wstring(), rubyPath.wstring()), "回放字级时间加载失败");
             lyrics.characterTimingEnabled = true;
+            // 宿主直接读候选文件，按实际证据标识面板方案，避免B回放仍显示A标题。
+            lyrics.audioCharacterTimingEnabled = false;
+            for (const auto& line : lyrics.lyricTimeline) lyrics.audioCharacterTimingEnabled |= line.characterTiming.audioCtc;
         }
         ReplayRequire(!lyrics.lyricTimeline.empty(), "回放时间线为空");
         ReplayRequire(SUCCEEDED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, 0, nullptr, 0,

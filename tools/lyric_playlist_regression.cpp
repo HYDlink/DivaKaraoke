@@ -181,6 +181,42 @@ void VerifyCharacterTiming(LyricManager& manager, PvSelector& selector, const st
     std::cout << "通过：PV045真实生产加载12行、汉字三音节、停顿/跳转、代理对、转义及损坏回退。\n";
 }
 
+// 验证A/B曲中即时切换、独立文件和v4非法证据拒绝，不经过游戏Hook。
+void VerifyAudioSchemeSwitch(LyricManager& manager, PvSelector& selector, const std::filesystem::path& root,
+    const std::filesystem::path& a, const std::filesystem::path& b) {
+    for (const auto* suffix : { ".srt", ".ruby.tsv", ".timing.tsv" })
+        std::filesystem::copy_file(a / (std::string("PV045") + suffix), root / "lyrics" / (std::string("PV045") + suffix), std::filesystem::copy_options::overwrite_existing);
+    const auto audioPath = root / "lyrics/PV045.timing.audio.tsv";
+    std::filesystem::copy_file(b / "PV045.timing.tsv", audioPath, std::filesystem::copy_options::overwrite_existing);
+    selector.PVID = 45; manager.audioCharacterTimingEnabled = false; manager.OnLyricsBegin();
+    size_t before = 0; for (const auto& line : manager.lyricTimeline) before += line.characterTiming.timed;
+    Require(before == 22, "A/B测试的A基线不是22行");
+    manager.audioCharacterTimingEnabled = true;
+    Require(manager.ReloadSelectedCharacterTiming(), "即时切换B失败");
+    size_t after = 0; for (const auto& line : manager.lyricTimeline) after += line.characterTiming.timed;
+    Require(after == 24 && manager.lyricTimeline[0].characterTiming.audioCtc, "B没有加载24行独立音频候选");
+    const auto first = manager.lyricTimeline[0].characterTiming.spans[0].steps[0];
+    std::ifstream input(audioPath, std::ios::binary);
+    const std::string original((std::istreambuf_iterator<char>(input)), {});
+    // 每次只破坏一个独立字段，检查整份原子拒绝且不暗中混入A。
+    for (const auto& change : std::vector<std::pair<std::string,std::string>>{
+        {"META\t4\t45", "META\t3\t45"}, {"audio_ctc", "mouth_proxy"},
+        {"STEP\t1\t1\t1\t" + std::to_string(first.startMs), "STEP\t1\t1\t1\t0"}}) {
+        auto broken = original; const auto position = broken.find(change.first);
+        Require(position != std::string::npos, "音频非法夹具没有命中");
+        broken.replace(position, change.first.size(), change.second); WriteFixture(audioPath, broken);
+        Require(!manager.ReloadSelectedCharacterTiming(), "非法音频标签、版本或缓冲越界被接受");
+        for (const auto& line : manager.lyricTimeline) Require(!line.characterTiming.timed, "音频失败后混入旧A/B数据");
+    }
+    WriteFixture(audioPath, original);
+    Require(manager.ReloadSelectedCharacterTiming(), "恢复B失败");
+    manager.audioCharacterTimingEnabled = false;
+    Require(manager.ReloadSelectedCharacterTiming(), "即时切回A失败");
+    size_t restored = 0; for (const auto& line : manager.lyricTimeline) restored += line.characterTiming.timed;
+    Require(restored == before && !manager.lyricTimeline[0].characterTiming.audioCtc, "切回A改变原计时或仍标为B");
+    std::cout << "通过：A22/B24曲中即时切换、v4独立证据、非法版本/混合标签/越界原子拒绝。\n";
+}
+
 // 用真实管理器执行行级与字级生命周期回归。
 int main(int argc, char** argv) {
     SetConsoleOutputCP(CP_UTF8);
@@ -334,6 +370,7 @@ int main(int argc, char** argv) {
             }
             if (checked) std::cout << "通过：生产加载器核对" << checked << "首字级文件及" << totalTimed << "行可用状态。\n";
         }
+        if (argc > 2) VerifyAudioSchemeSwitch(manager, selector, root, argv[1], argv[2]);
         return 0;
     }
     catch (const std::exception& error) {

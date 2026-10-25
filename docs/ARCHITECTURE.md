@@ -1,5 +1,11 @@
 # 当前架构
 
+## 全库A/B时间旁路与v4音频实验（2026-10-25）
+
+LyricManager通过audioCharacterTimingEnabled选择同名.timing.tsv（A）或.timing.audio.tsv（B），面板切换只重载时间和相关几何，不重启PV或改变SRT/Ruby/声部。配置旧缺省false，新试验部署显式开启；B不可用时回退整句，不暗中读取A。v4只允许audio_ctc，保留与v1–v3口型证据的隔离；所有正文/Ruby时段可在显示窗前后1000ms缓冲内，仍要求完整、单调、非负、哈希绑定。显示窗不改，真实声学精度不由此保证。
+
+export_audio_plan_b_preview.py从B真实token和原读音消费映射生成独立v4，单字/假名簇可逐个推进，多汉字内部未知保留group；不按行均分或套口型边界。309首/8275游戏候选统一加载测试后由deploy_audio_plan_b.ps1部署，原A数据留存供曲中即时比较。详见AUDIO_PLAN_B_RUNBOOK.md和CHARACTER_TIMING_FORMAT.md。
+
 ## 隔离声学对齐基准（2026-10-25）
 
 scripts/align_singing_benchmark.py使用准备好的16k声道片段、锁定Yohane核心和本地日语CTC模型生成原token/音节/假名候选，scripts/analyze_singing_benchmark.py比较留边及负例；全部输出在artifacts/audio-character-timing/。保留Yohane长度比换算与模型名义帧步长，假名仅按实际罗马字token消费映射，不均分。先以人声/伴奏/静音/错词检验，production_eligible固定false，未接正式旁路、渲染或游戏Hook。详见AUDIO_CHARACTER_TIMING_PLAN.md。

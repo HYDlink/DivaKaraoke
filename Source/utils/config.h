@@ -47,6 +47,8 @@ public:
 	bool ktvWipeEnabled;
     // 实验口型逐字填唱的独立开关，旧配置缺省关闭。
     bool characterTimingEnabled = false;
+    // 方案B独立音频旁路，默认仍保留A口型。
+    bool audioCharacterTimingEnabled = false;
 	bool ktvPreviewEnabled;
 	// ImGui Styles
 	float WindowBorderSize;
