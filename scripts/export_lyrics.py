@@ -451,6 +451,36 @@ def generate_singer_cache(publish: Path, manual_dir: Path) -> dict:
     return summary
 
 
+def refresh_mouth_profiles_if_stale(publish: Path) -> bool:
+    """注音或来源变化后自动刷新已有编号模型，避免并行注音补全后仍沿用旧训练依据。"""
+    target = publish / "mouth-profiles.json"
+    if not target.exists():
+        return False
+    profile = json.loads(target.read_text(encoding="utf-8-sig"))
+    dependencies = (("learner", ROOT / "scripts/learn_mouth_profiles.py"),
+                    ("event_model", ROOT / "scripts/mouth_event_model.py"),
+                    ("generator", ROOT / "scripts/build_character_timeline.py"),
+                    ("format_model", ROOT / "scripts/character_timing_format.py"),
+                    ("reading_model", ROOT / "scripts/furigana_alignment.py"))
+    stale = any(profile.get(key, {}).get("sha256") != checksum(path) for key, path in dependencies)
+    if not stale:
+        for item in profile.get("inputs", []):
+            prefix = f"PV{int(item['pv_id']):03d}"
+            for key, path in (("cache", publish / (prefix + ".json")),
+                              ("reading", publish / (prefix + ".ruby.audit.json")),
+                              ("dsc", Path(item["dsc"]["path"]))):
+                if not path.is_file() or checksum(path) != item[key]["sha256"]:
+                    stale = True
+                    break
+            if stale:
+                break
+    if stale:
+        from learn_mouth_profiles import learn
+        print("注音、来源或编号算法已更新，先自动重建口型编号候选。", flush=True)
+        learn(publish, target)
+    return stale
+
+
 def generate_timing_cache(publish: Path, pv_ids: list[int] | None, allow_proxy: bool = False,
                           allow_group: bool = False, all_pvs: bool = False) -> dict:
     """按显式选择及已有启用状态重建字级旁路，依赖变化时不沿用旧时间文件。"""
@@ -462,6 +492,14 @@ def generate_timing_cache(publish: Path, pv_ids: list[int] | None, allow_proxy: 
         selected |= available
     if selected - available:
         raise ValueError(f"字级PVID不在成功缓存中：{sorted(selected - available)}")
+    if selected:
+        refresh_mouth_profiles_if_stale(publish)
+    # 另一线程可能补全注音或更新算法；过程中依赖改变则禁止提交混合版本清单。
+    dependencies = [ROOT / "scripts" / name for name in ("build_character_timeline.py", "character_timing_format.py",
+                    "mouth_event_model.py", "furigana_alignment.py", "export_lyrics.py")]
+    if (publish / "mouth-profiles.json").exists():
+        dependencies.append(publish / "mouth-profiles.json")
+    expected_dependencies = {path: checksum(path) for path in dependencies}
     records = []
     for entry in document["entries"]:
         if int(entry["pv_id"]) not in selected:
@@ -481,6 +519,8 @@ def generate_timing_cache(publish: Path, pv_ids: list[int] | None, allow_proxy: 
         if len(selected) > 10 and len(records) % 25 == 0:
             print(f"字级曲库处理进度：{len(records)}/{len(selected)}首。", flush=True)
     if selected:
+        if any(checksum(path) != digest for path, digest in expected_dependencies.items()):
+            raise ValueError("逐字生成期间算法或编号文件被另一任务修改，本轮清单未提交；请等修改完成后重跑。")
         document["schema_version"] = 4
         document["timing_generation"] = records
         write_json(publish / "export-manifest.json", document)

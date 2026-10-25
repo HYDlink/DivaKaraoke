@@ -64,7 +64,7 @@ def serialize(document: dict) -> str:
     return "\n".join("\t".join(map(str, record)) for record in records) + "\n"
 
 
-def alignment_evidence(expected: str, actual: str) -> dict:
+def alignment_evidence(expected: str, actual: str | tuple[str, ...]) -> dict:
     """保留最小编辑距离下所有可能匹配位置，不用单条贪心路径伪造确定切点。"""
     n, m = len(expected), len(actual)
     forward = [[0] * (m + 1) for _ in range(n + 1)]
@@ -75,7 +75,7 @@ def alignment_evidence(expected: str, actual: str) -> dict:
     for i in range(1, n + 1):
         for j in range(1, m + 1):
             forward[i][j] = min(forward[i - 1][j] + 1, forward[i][j - 1] + 1,
-                                forward[i - 1][j - 1] + (expected[i - 1] != actual[j - 1]))
+                                forward[i - 1][j - 1] + (expected[i - 1] not in actual[j - 1]))
     backward = [[0] * (m + 1) for _ in range(n + 1)]
     for i in range(n, -1, -1):
         backward[i][m] = n - i
@@ -84,14 +84,14 @@ def alignment_evidence(expected: str, actual: str) -> dict:
     for i in range(n - 1, -1, -1):
         for j in range(m - 1, -1, -1):
             backward[i][j] = min(backward[i + 1][j] + 1, backward[i][j + 1] + 1,
-                                 backward[i + 1][j + 1] + (expected[i] != actual[j]))
+                                 backward[i + 1][j + 1] + (expected[i] not in actual[j]))
     cost = forward[n][m]
     possibilities = []
     for i, vowel in enumerate(expected):
-        matches = [j for j in range(m) if vowel == actual[j]
+        matches = [j for j in range(m) if vowel in actual[j]
                    and forward[i][j] + backward[i + 1][j + 1] == cost]
         deleted = any(forward[i][j] + 1 + backward[i + 1][j] == cost for j in range(m + 1))
-        substituted = any(vowel != actual[j] and forward[i][j] + 1 + backward[i + 1][j + 1] == cost
+        substituted = any(vowel not in actual[j] and forward[i][j] + 1 + backward[i + 1][j + 1] == cost
                           for j in range(m))
         possibilities.append({"vowel_index": i, "matching_event_positions": matches,
                               "may_be_deleted": deleted, "may_be_substituted": substituted,

@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import argparse
 from collections import Counter
+from itertools import groupby
 import json
 from pathlib import Path
 import re
@@ -19,7 +20,7 @@ from export_lyrics import ChineseArgumentParser
 
 ROOT = Path(__file__).resolve().parents[1]
 PROFILE = {24: "a", 25: "o", 31: "i", 32: "e"}
-ALGORITHM = "mouth-proxy-v3"
+ALGORITHM = "mouth-proxy-v4"
 
 
 def unique_reading_choice(segment: dict) -> dict:
@@ -35,8 +36,12 @@ def unique_reading_choice(segment: dict) -> dict:
     return next(iter(unique.values()))
 
 
-def optional_mouth_alignment(units: list[dict], actual: str, repeated: bool = False) -> list[list[int]] | None:
+def optional_mouth_alignment(units: list[dict], actual: str | tuple[str, ...], repeated: bool = False, shared: bool | set[int] = False) -> list[list[int]] | None:
     """穷举动态规划中的合法边界：元音必须同序匹配，ん/っ可保持前一口型或不新增事件。"""
+    # 同类重复和共用事件不会改变元音变化顺序；先验证必要条件，避免全库反复建立无解矩阵。
+    expected_runs = [v for v, _ in groupby(u["vowel"] for u in units if u["vowel"])]
+    if isinstance(actual, str) and expected_runs != [v for v, _ in groupby(actual)]:
+        return None
     n, m = len(units), len(actual)
     held, previous = [], None
     for unit in units:
@@ -47,9 +52,10 @@ def optional_mouth_alignment(units: list[dict], actual: str, repeated: bool = Fa
     for i, unit in enumerate(units):
         choices = []
         for j in range(m+1):
-            ends = [j] if unit["vowel"] is None else []
+            share_here = shared is True or isinstance(shared, set) and i in shared
+            ends = [j] if unit["vowel"] is None or share_here and i > 0 and held[i] == held[i - 1] else []
             end = j
-            while end < m and held[i] == actual[end]:
+            while end < m and held[i] is not None and held[i] in actual[end]:
                 end += 1
                 ends.append(end)
                 if not repeated or unit["vowel"] is None:
@@ -74,16 +80,46 @@ def optional_mouth_alignment(units: list[dict], actual: str, repeated: bool = Fa
     return [[j for j in range(m + 1) if forward[i][j] and backward[i][j]] for i in range(n + 1)]
 
 
+def joint_units_supported(groups: list[list[dict]]) -> bool:
+    """短句借用相邻完整长句的证据预算，总计每句八个普通元音且每句至少三个，不裁短歌词。"""
+    counts = [sum(bool(u["vowel"]) for u in units) for units in groups]
+    classes = {u["vowel"] for units in groups for u in units if u["vowel"]}
+    return bool(counts) and min(counts) >= 3 and sum(counts) >= 8 * len(groups) and len(classes) >= 3
+
+
+def shared_run_blocks(units: list[dict], actual: str) -> list[int] | None:
+    """至少八个元音变化段完整同序时，仅把同元音共用事件的内部字界标成未知，保留全部音节。"""
+    if not isinstance(actual, str):
+        return None
+    effective, previous = [], None
+    for unit in units:
+        previous = unit["vowel"] or previous
+        effective.append(previous)
+    if not effective or None in effective:
+        return None
+    expected_runs = [(vowel, list(indices)) for vowel, indices in groupby(range(len(units)), key=lambda i: effective[i])]
+    actual_runs = [(vowel, len(list(events))) for vowel, events in groupby(actual)]
+    if (len(expected_runs) < 8 or len(set(actual)) < 3
+            or [v for v, _ in expected_runs] != [v for v, _ in actual_runs]):
+        return None
+    blocked = []
+    for (_, indices), (_, count) in zip(expected_runs, actual_runs):
+        if sum(units[i]["vowel"] is not None for i in indices) > count:
+            blocked.extend(indices[1:])
+    return blocked or None
+
+
 def proxy_bounds(event: dict, following: dict, row: dict, next_raw: int, evidence: dict,
                  allow_display_tail: bool = False) -> tuple[int, int]:
     """取得实验动画时段，只对同一原始行边界消除量化差，不放宽真实越界。"""
     start, end = fmt.milliseconds(event["raw_time"]), fmt.milliseconds(following["raw_time"])
-    if (end == row["end_ms"] + 1 and following["raw_time"] == next_raw
-            and row["end_ms"] == next_raw // 100):
+    if (end == row["end_ms"] + 1 and following["raw_time"] <= next_raw
+            and following["raw_time"] // 100 == row["end_ms"] == next_raw // 100):
         evidence.setdefault("quantization_adjustments", []).append({
             "command_index": following["index"], "raw_time": following["raw_time"],
             "rounded_ms": end, "bound_ms": row["end_ms"],
-            "reason": "同一原始行边界统一采用既有SRT整数毫秒，不放宽真实越界"})
+            "lyric_boundary_raw": next_raw,
+            "reason": "原事件仍在原始歌词窗内，只消除同一整数毫秒桶的四舍五入/截断差，不放宽真实越界"})
         end = row["end_ms"]
     # 末字超出可见行窗时只约束显示完成时刻；单独标记，不把SRT终点当成声学终点。
     if (allow_display_tail and start < row["end_ms"] < end and following["raw_time"] >= next_raw):
@@ -119,6 +155,16 @@ def compile_group_line(result: dict, evidence: dict, audit_row: dict, selected: 
         boundaries = optional_mouth_alignment(units, evidence["actual_classes"], True)
         if boundaries is not None:
             evidence["repeated_vowel_group"] = True
+    blocked = None
+    if boundaries is None and audit_row.get("_allow_shared_runs"):
+        blocked = shared_run_blocks(units, evidence["actual_classes"])
+        if blocked:
+            boundaries = optional_mouth_alignment(units, evidence["actual_classes"], True, set(blocked))
+            if boundaries is not None:
+                evidence["shared_vowel_runs"] = {"internal_boundaries_unknown": blocked,
+                    "normal_units_retained": sum(u["vowel"] is not None for u in units),
+                    "basis": "同元音连续音节共用动画事件；全部音节保留，组内字界未知，不发布独立逐字时间"}
+    blocked = set(blocked or [])
     if boundaries is None or not selected:
         evidence["reason"] = "optional_mouth_sequence_unresolved"
         return result, evidence
@@ -161,6 +207,7 @@ def compile_group_line(result: dict, evidence: dict, audit_row: dict, selected: 
         first, last = atoms[first_atom]["first"], atom["last"]
         # 非元音与前面的显示单元合组；行首非元音则随下一单元，不能生成零时长字。
         if (len(boundaries[first]) != 1 or len(boundaries[last]) != 1
+                or last in blocked
                 or boundaries[last][0] <= boundaries[first][0]
                 or (last < len(units) and units[last]["vowel"] is None)):
             continue
@@ -198,12 +245,13 @@ def compile_group_line(result: dict, evidence: dict, audit_row: dict, selected: 
         combined = "".join(u["kana"] for u in units[first:last])
         if (reading.phonetic_key(combined) != reading.phonetic_key(ruby["ruby"])
                 or len(combined) != len(ruby["ruby"])
-                or len(boundaries[first]) != 1 or len(boundaries[last]) != 1):
+                or len(boundaries[first]) != 1 or len(boundaries[last]) != 1 or first in blocked or last in blocked):
             evidence["reason"] = "ruby_group_boundary_unresolved"
             return result, evidence
         first_unit, cursor = first, 0
         for unit_end in range(first+1, last+1):
             if (len(boundaries[unit_end]) != 1 or boundaries[unit_end][0] <= boundaries[first_unit][0]
+                    or unit_end in blocked
                     or (unit_end < last and units[unit_end]["vowel"] is None)):
                 continue
             begin, end = boundaries[first_unit][0], boundaries[unit_end][0]
@@ -221,6 +269,8 @@ def compile_group_line(result: dict, evidence: dict, audit_row: dict, selected: 
     result.update(mode="timed", spans=spans, rubies=rubies)
     evidence.update(reason="optional_nonvowel_group_proxy" if group_evidence else "display_window_tail_proxy", groups=group_evidence,
                     quality="部分词组代理；完整保留歧义，不能当作组内逐字精度")
+    if evidence.get("shared_vowel_runs"):
+        evidence["reason"] = "shared_vowel_group_proxy"
     return result, evidence
 
 
@@ -312,12 +362,23 @@ def compile_line(row: dict, audit_row: dict, mouths: list[dict], next_raw: int, 
     except ValueError as error:
         evidence.update(reason="reading_unit_unresolved", detail=str(error))
         return result, evidence
+    for index in audit_row.get("_long_e_units", set()):
+        unit = evidence["units"][index]
+        if unit["kana"] != "い" or unit["vowel"] != "i":
+            raise ValueError("长音候选只能作用于已核对的独立假名い。")
+        unit.update(vowel="e", prior_vowel="i", pronunciation_basis="同一汉字读音内え段接い的长音唱法候选；音节及原假名保留")
     profile = audit_row.get("mouth_profile", PROFILE)
-    selected = [event for event in mouths if row.get("_selection_start", row["raw_time"]) <= event["raw_time"] < next_raw and event["params"][2] in profile]
+    selected = [event for event in mouths if row.get("_selection_start", row["raw_time"]) <= event["raw_time"] < next_raw
+                and event["params"][2] in profile and not event.get("_boundary_only_candidate")]
     expected = "".join(unit["vowel"] for unit in evidence["units"] if unit["vowel"])
-    actual = "".join(profile[event["params"][2]] for event in selected)
+    options = [profile[event["params"][2]] for event in selected]
+    actual = "".join(options) if all(len(value) == 1 for value in options) else tuple(options)
     evidence.update(expected_classes=expected, actual_classes=actual, alignment=alignment_evidence(expected, actual),
                     event_indices=[event["index"] for event in selected])
+    marked = [e["index"] for e in mouths if row.get("_selection_start", row["raw_time"]) <= e["raw_time"] < next_raw
+              and e.get("_boundary_only_candidate")]
+    if marked:
+        evidence["boundary_only_event_indices"] = marked
     if allow_group and any(unit["vowel"] is None for unit in evidence["units"]):
         return compile_group_line(result, evidence, audit_row, selected, mouths, next_raw)
     if expected != actual or not expected:
@@ -407,20 +468,27 @@ def compile_track(row: dict, audit_row: dict, track: list[dict], next_raw: int, 
             detail["event_representation"] = "parameter_update_candidate"
             detail["original_reason"] = evidence["reason"]
             return trial, detail
+    if any(e.get("_boundary_only_candidate") for e in track):
+        return compiled, evidence
     if (not allow_group or compiled["mode"] == "timed"
             or evidence["reason"] not in {"vowel_sequence_unresolved", "optional_mouth_sequence_unresolved"}):
         return compiled, evidence
     bridges = mouth_event_model.transient_bridges(track, profile, row["raw_time"], next_raw)
-    if not bridges or len(evidence.get("expected_classes", "")) < 8:
+    if len(evidence.get("expected_classes", "")) < 8:
         return compiled, evidence
-    removed = {item["index"] for item in bridges}
-    trial, detail = compile_line(row, {**audit_row, "mouth_profile": profile},
-                                [event for event in track if event["index"] not in removed], next_raw, allow_group)
-    if trial["mode"] == "timed":
-        detail["transient_bridges"] = bridges
-        detail["prior_reason"] = evidence["reason"]
-        detail["quality"] = "短暂姿态桥接代理；全部正常读音仍完整对应"
-        return trial, detail
+    contextual = mouth_event_model.contextual_bridges(track, profile, row["raw_time"], next_raw)
+    candidates = [bridges] + ([bridges + contextual] if contextual else [])
+    for candidate in candidates:
+        if not candidate:
+            continue
+        removed = {item["index"] for item in candidate}
+        trial, detail = compile_line(row, {**audit_row, "mouth_profile": profile},
+                                    [event for event in track if event["index"] not in removed], next_raw, allow_group)
+        if trial["mode"] == "timed":
+            detail["transient_bridges"] = candidate
+            detail["prior_reason"] = evidence["reason"]
+            detail["quality"] = "短暂姿态桥接代理；全部正常读音仍完整对应"
+            return trial, detail
     return compiled, evidence
 
 
@@ -431,8 +499,7 @@ def recover_adjacent_tails(rows: list[dict], readings: dict, document: dict, evi
         if document["lines"][i]["mode"] == "timed":
             continue
         a, b = evidence_rows[i].get("units", []), evidence_rows[i + 1].get("units", [])
-        if any(len([u for u in units if u["vowel"]]) < 8
-               or len({u["vowel"] for u in units if u["vowel"]}) < 3 for units in (a, b)):
+        if not joint_units_supported([a, b]):
             continue
         end = rows[i + 2]["raw_time"] if i + 2 < len(rows) else second["end_ms"] * 100
         cuts = {}
@@ -497,8 +564,7 @@ def recover_leading_mouths(rows: list[dict], readings: dict, document: dict, evi
         if all(document["lines"][j]["mode"] == "timed" for j in (i, i + 1)):
             continue
         a, b = evidence_rows[i].get("units", []), evidence_rows[i + 1].get("units", [])
-        if any(len([u for u in units if u["vowel"]]) < 8
-               or len({u["vowel"] for u in units if u["vowel"]}) < 3 for units in (a, b)):
+        if not joint_units_supported([a, b]):
             continue
         end = rows[i + 2]["raw_time"] if i + 2 < len(rows) else second["end_ms"] * 100
         solutions = {}
@@ -585,10 +651,337 @@ def recover_leading_mouths(rows: list[dict], readings: dict, document: dict, evi
             evidence_rows[index]["joint_leading_rejection"] = "相邻句对推导出不同时间，保持回退"
 
 
+def recover_three_line_windows(rows: list[dict], readings: dict, document: dict, evidence_rows: list[dict],
+                               original: list[dict], normalized: list[dict], profile: dict, performers: dict) -> None:
+    """以三句完整序列支持短句边界，所有行间切点及外部边界均唯一才生成候选，成功行作为固定约束。"""
+    pending = {}
+    for first_index in range(len(rows) - 2):
+        indices = list(range(first_index, first_index + 3))
+        if all(document["lines"][i]["mode"] == "timed" for i in indices):
+            continue
+        units_by_row = [evidence_rows[i].get("units", []) for i in indices]
+        if not joint_units_supported(units_by_row):
+            continue
+        units = [u for group in units_by_row for u in group]
+        offsets = [len(units_by_row[0]), len(units_by_row[0]) + len(units_by_row[1])]
+        first = rows[first_index]
+        end = rows[first_index + 3]["raw_time"] if first_index + 3 < len(rows) else rows[indices[-1]]["end_ms"] * 100
+        solutions = {}
+        for representation, mouths in (("original", original), ("parameter_update_candidate", normalized)):
+            for slot in sorted(performers):
+                if not performers[slot]:
+                    continue
+                track = [e for e in mouths if e["params"][0] == slot]
+                prior = [e for e in track if e["raw_time"] < first["raw_time"] and e["params"][2] in profile]
+                if not prior or first["raw_time"] - prior[-1]["raw_time"] > 100000:
+                    continue
+                local = [e for e in mouths if prior[-1]["raw_time"] <= e["raw_time"] < end]
+                pair = [e for e in local if e["params"][0] == slot]
+                if any(e["branch"] != 0 for e in local) or any(e["params"][2] not in set(profile) | {8, 28} for e in pair):
+                    continue
+                extended = [e for e in pair if e["params"][2] in profile]
+                for head in (0, 1):
+                    for tail in (0, 1):
+                        selected = extended[head:len(extended) - tail]
+                        if not selected:
+                            continue
+                        if tail:
+                            following = evidence_rows[first_index + 3].get("units", []) if first_index + 3 < len(rows) else []
+                            if profile[extended[-1]["params"][2]] != next((u["vowel"] for u in following if u["vowel"]), None):
+                                continue
+                        actual = "".join(profile[e["params"][2]] for e in selected)
+                        bounds = optional_mouth_alignment(units, actual)
+                        if bounds is None:
+                            bounds = optional_mouth_alignment(units, actual, True)
+                        if bounds is None or any(len(bounds[offset]) != 1 for offset in offsets):
+                            continue
+                        cuts = [0] + [bounds[offset][0] for offset in offsets] + [len(selected)]
+                        if any(a >= b for a, b in zip(cuts, cuts[1:])):
+                            continue
+                        key = (slot, *(selected[cut]["index"] for cut in cuts[:-1]), selected[-1]["index"])
+                        solutions.setdefault(key, []).append((representation, track, selected, cuts, actual,
+                                                              extended[-1]["raw_time"] if tail else end))
+        if len(solutions) != 1:
+            continue
+        key, variants = next(iter(solutions.items()))
+        chosen = {}
+        for representation, track, selected, cuts, actual, window_end in variants:
+            assigned = [selected[a:b] for a, b in zip(cuts, cuts[1:])]
+            if any(document["lines"][index]["mode"] == "timed"
+                   and evidence_rows[index].get("event_indices") != [e["index"] for e in events]
+                   for index, events in zip(indices, assigned)):
+                continue
+            for offset, (index, events) in enumerate(zip(indices, assigned)):
+                if document["lines"][index]["mode"] == "timed" or index in chosen:
+                    continue
+                start = events[0]["raw_time"]
+                stop = assigned[offset + 1][0]["raw_time"] if offset < 2 else window_end
+                compiled, detail = compile_line({**rows[index], "_selection_start": start, "_allow_mouth_lead": True},
+                    {**readings[index + 1], "mouth_profile": profile}, track, stop, True)
+                if compiled["mode"] != "timed":
+                    continue
+                covered = {j for span in compiled["spans"] for j in range(span["start"], span["start"] + span["length"])}
+                cursor, complete = 0, True
+                for char in rows[index]["text"]:
+                    complete = complete and (cursor in covered or char in fmt.DECORATIONS)
+                    cursor += fmt.utf16_length(char)
+                if not complete:
+                    continue
+                detail.update(joint_three_line_assignment={"lines": [i + 1 for i in indices], "slot": key[0],
+                    "event_representation": representation, "complete_window_classes": actual,
+                    "boundary_event_indices": list(key[1:]), "selection_start_raw": start, "selection_end_raw": stop,
+                    "basis": "三句完整读音、总计至少24个普通元音、两个行间边界及首尾唯一；未解字界仍合组或回退"},
+                    selected_slot=key[0], candidate=True, published=True)
+                chosen[index] = (compiled, detail)
+        for index, (compiled, detail) in chosen.items():
+            pending.setdefault(index, {})[json.dumps(compiled, ensure_ascii=False, sort_keys=True)] = (compiled, detail)
+    for index, variants in pending.items():
+        if len(variants) == 1:
+            compiled, detail = next(iter(variants.values()))
+            detail.setdefault("prior_reason", evidence_rows[index]["reason"])
+            evidence_rows[index].update(detail)
+            document["lines"][index] = compiled
+        else:
+            evidence_rows[index]["three_line_rejection"] = "不同完整三句窗口推导出不同时间，保持回退"
+
+
+def recover_branch_consensus(rows: list[dict], readings: dict, document: dict, evidence_rows: list[dict],
+                             mouths: list[dict], profile: dict, performers: dict) -> None:
+    """分别验证成功/失败口型分支，只有两条路径得到完全相同的正文与Ruby时段才可发布，不猜运行时分支。"""
+    paths = {}
+    for branch in (1, 2):
+        selected = [{**event, "source_branch": event["branch"], "branch": 0}
+                    for event in mouths if event["branch"] in {0, branch}]
+        if any(a["raw_time"] > b["raw_time"] for a, b in zip(selected, selected[1:])):
+            return
+        normalized, _ = mouth_event_model.normalize_updates(selected)
+        paths[branch] = (selected, normalized)
+    for i, row in enumerate(rows):
+        if document["lines"][i]["mode"] == "timed" or evidence_rows[i]["reason"] != "unsupported_branch_or_edit_mouth":
+            continue
+        end = rows[i + 1]["raw_time"] if i + 1 < len(rows) else row["end_ms"] * 100
+        results = []
+        for branch, (events, normalized) in paths.items():
+            local = [e for e in events if row["raw_time"] <= e["raw_time"] < end]
+            solutions = {}
+            for slot in sorted({e["params"][0] for e in local if e["params"][2] not in {8, 28}}):
+                if not performers.get(slot) or any(e["params"][2] not in set(profile) | {8, 28} for e in local if e["params"][0] == slot):
+                    continue
+                track = [e for e in events if e["params"][0] == slot]
+                normalized_track = [e for e in normalized if e["params"][0] == slot]
+                compiled, detail = compile_track(row, readings[i + 1], track, end, True, profile, normalized_track)
+                classes = detail.get("expected_classes", "")
+                if compiled["mode"] != "timed" or len(classes) < 8 or len(set(classes)) < 3:
+                    continue
+                covered = {j for span in compiled["spans"] for j in range(span["start"], span["start"] + span["length"])}
+                cursor, complete = 0, True
+                for char in row["text"]:
+                    complete = complete and (cursor in covered or char in fmt.DECORATIONS)
+                    cursor += fmt.utf16_length(char)
+                if complete:
+                    solutions[json.dumps(compiled, ensure_ascii=False, sort_keys=True)] = (compiled, detail, slot)
+            if len(solutions) != 1:
+                break
+            results.append(next(iter(solutions.values())))
+        if len(results) == 2 and results[0][0] == results[1][0]:
+            compiled, detail, slot = results[0]
+            detail.update(branch_consensus={"branches": [1, 2], "event_indices": [r[1]["event_indices"] for r in results],
+                "basis": "两条分支独立完整匹配，正文和Ruby全部时间逐项相同；不假定游戏运行在哪条分支"},
+                selected_slot=slot, candidate=True, published=True)
+            detail.setdefault("prior_reason", evidence_rows[i]["reason"])
+            evidence_rows[i].update(detail)
+            document["lines"][i] = compiled
+
+
+def retry_conditional_profiles(rows: list[dict], readings: dict, document: dict, evidence_rows: list[dict],
+                               original: list[dict], normalized: list[dict], profile: dict,
+                               candidates: list[dict], performers: dict, shared_only: bool = False) -> None:
+    """仅对仍回退行试本曲已独立复核的编号候选；多解、未知事件或显示覆盖不完整均拒绝。"""
+    for i, row in enumerate(rows):
+        if document["lines"][i]["mode"] == "timed":
+            continue
+        end = rows[i + 1]["raw_time"] if i + 1 < len(rows) else row["end_ms"] * 100
+        local = [e for e in original if row["raw_time"] <= e["raw_time"] < end]
+        if any(e["branch"] != 0 for e in local):
+            continue
+        successes = {}
+        for candidate in candidates:
+            trial_profile = dict(profile)
+            for code, vowel in candidate["mapping"].items():
+                code = int(code)
+                if (code < 0 or code in {8, 28} or vowel not in {"a", "i", "e", "o"}
+                        or code in PROFILE and vowel != PROFILE[code]):
+                    raise ValueError("本曲条件编号包含非法类别或覆盖了固定基准。")
+                trial_profile[code] = vowel
+            for code, values in candidate.get("allowed_classes", {}).items():
+                code, values = int(code), set(values)
+                if code in PROFILE or code < 0 or code in {8, 28} or values != {"a", "e"}:
+                    raise ValueError("本曲复用姿态只能采用已复核的A/E二义候选，不能覆盖固定基准。")
+                trial_profile[code] = "".join(sorted(values))
+            candidate_original, candidate_normalized = original, normalized
+            if candidate.get("event_policy") == "zero_as_boundary_candidate":
+                candidate_original, policy = mouth_event_model.mark_zero_boundaries(original)
+                candidate_normalized, _ = mouth_event_model.mark_zero_boundaries(normalized)
+                if policy is None:
+                    continue
+            elif candidate.get("event_policy"):
+                raise ValueError("本曲条件候选包含未知事件策略。")
+            for slot in sorted({e["params"][0] for e in local}):
+                if not performers.get(slot):
+                    continue
+                candidate_local = [e for e in candidate_original if row["raw_time"] <= e["raw_time"] < end and e["params"][0] == slot]
+                if any(e["params"][2] not in set(trial_profile) | {8, 28} and not e.get("_boundary_only_candidate") for e in candidate_local):
+                    continue
+                track = [e for e in candidate_original if e["params"][0] == slot]
+                normalized_track = [e for e in candidate_normalized if e["params"][0] == slot]
+                compiled, detail = compile_track(row, readings[i + 1], track, end, True, trial_profile, normalized_track)
+                classes = detail.get("expected_classes", "")
+                if compiled["mode"] != "timed" or len(classes) < 8 or len(set(classes)) < 3:
+                    continue
+                if candidate.get("allowed_classes"):
+                    # 学习多句规律后，每个实际应用行仍须有足量单值锚点，不能由A/E候选包办整句。
+                    singles = [trial_profile[e["params"][2]] for e in candidate_local
+                               if len(trial_profile.get(e["params"][2], "")) == 1]
+                    if len(singles) < 8 or len(set(singles)) < 3:
+                        continue
+                if shared_only and not detail.get("shared_vowel_runs"):
+                    continue
+                covered = {j for span in compiled["spans"] for j in range(span["start"], span["start"] + span["length"])}
+                cursor, complete = 0, True
+                for char in row["text"]:
+                    complete = complete and (cursor in covered or char in fmt.DECORATIONS)
+                    cursor += fmt.utf16_length(char)
+                if not complete:
+                    continue
+                detail.update(selected_slot=slot, candidate=True, published=True)
+                if candidate["mapping"] or candidate.get("event_policy") or candidate.get("allowed_classes"):
+                    detail["conditional_profile"] = candidate
+                successes[json.dumps(compiled, ensure_ascii=False, sort_keys=True)] = (compiled, detail)
+        if len(successes) == 1:
+            compiled, detail = next(iter(successes.values()))
+            detail.setdefault("prior_reason", evidence_rows[i]["reason"])
+            evidence_rows[i].update(detail)
+            document["lines"][i] = compiled
+        elif successes:
+            evidence_rows[i]["conditional_profile_rejection"] = "多个本曲编号候选得出不同时间，保持回退"
+
+
+def retry_long_e_pronunciations(rows: list[dict], readings: dict, document: dict, evidence_rows: list[dict],
+                                original: list[dict], normalized: list[dict], profile: dict,
+                                candidates: list[dict], performers: dict) -> None:
+    """只为同一汉字读音内的え段接い枚举长音唱法，保留全部音节、假名和所有可行结果的时间歧义。"""
+    profiles = [(profile, None)] + [({**profile, **{int(k): v for k, v in c["mapping"].items()}}, c)
+                                  for c in candidates if not c.get("event_policy")]
+    for i, row in enumerate(rows):
+        if document["lines"][i]["mode"] == "timed":
+            continue
+        eligible, offset = [], 0
+        for segment in evidence_rows[i].get("segments", []):
+            units = segment["units"]
+            if segment["kind"] == "kanji":
+                for index in range(1, len(units)):
+                    if units[index]["kana"] == "い" and units[index - 1]["vowel"] == "e":
+                        eligible.append(offset + index)
+            offset += len(units)
+        units = evidence_rows[i].get("units", [])
+        anchors = [u["vowel"] for index, u in enumerate(units) if index not in eligible and u["vowel"]]
+        if not 1 <= len(eligible) <= 3 or len(anchors) < 8 or len(set(anchors)) < 3:
+            continue
+        end = rows[i + 1]["raw_time"] if i + 1 < len(rows) else row["end_ms"] * 100
+        local = [e for e in original if row["raw_time"] <= e["raw_time"] < end]
+        if any(e["branch"] != 0 for e in local):
+            continue
+        successes = {}
+        for mask in range(1, 1 << len(eligible)):
+            changed = {index for bit, index in enumerate(eligible) if mask & (1 << bit)}
+            trial_reading = {**readings[i + 1], "_allow_shared_runs": True, "_long_e_units": changed}
+            for trial_profile, candidate in profiles:
+                for slot in sorted({e["params"][0] for e in local}):
+                    if not performers.get(slot) or any(e["params"][2] not in set(trial_profile) | {8, 28}
+                            for e in local if e["params"][0] == slot):
+                        continue
+                    track = [e for e in original if e["params"][0] == slot]
+                    normalized_track = [e for e in normalized if e["params"][0] == slot]
+                    compiled, detail = compile_track(row, trial_reading, track, end, True, trial_profile, normalized_track)
+                    if compiled["mode"] != "timed":
+                        continue
+                    covered = {j for span in compiled["spans"] for j in range(span["start"], span["start"] + span["length"])}
+                    cursor, complete = 0, True
+                    for char in row["text"]:
+                        complete = complete and (cursor in covered or char in fmt.DECORATIONS)
+                        cursor += fmt.utf16_length(char)
+                    if not complete:
+                        continue
+                    detail.update(long_e_pronunciation={"unit_indices": sorted(changed),
+                        "basis": "只在同一汉字读音内枚举え段接い的长音；保留原假名及音节，不改其他i，不推断真实声学精度"},
+                        selected_slot=slot, candidate=True, published=True)
+                    if candidate:
+                        detail["conditional_profile"] = candidate
+                    successes[json.dumps(compiled, ensure_ascii=False, sort_keys=True)] = (compiled, detail)
+        if len(successes) == 1:
+            compiled, detail = next(iter(successes.values()))
+            detail.setdefault("prior_reason", evidence_rows[i]["reason"])
+            evidence_rows[i].update(detail)
+            document["lines"][i] = compiled
+        elif successes:
+            evidence_rows[i]["long_e_rejection"] = "多种长音候选产生不同时间，保持回退"
+
+
+def retry_isolated_episodes(rows: list[dict], readings: dict, document: dict, evidence_rows: list[dict],
+                            original: list[dict], normalized: list[dict], profile: dict,
+                            candidates: list[dict], performers: dict) -> None:
+    """长中性停顿隔离的单一片段完整包含本行唱法才采用；不删除段内事件，不裁短歌词。"""
+    profiles = [(profile, None)] + [({**profile, **{int(k): v for k, v in candidate["mapping"].items()}}, candidate)
+                                  for candidate in candidates if not candidate.get("event_policy")]
+    for i, row in enumerate(rows):
+        if document["lines"][i]["mode"] == "timed":
+            continue
+        end = rows[i + 1]["raw_time"] if i + 1 < len(rows) else row["end_ms"] * 100
+        local = [e for e in original if row["raw_time"] <= e["raw_time"] < end]
+        if any(e["branch"] != 0 for e in local):
+            continue
+        successes = {}
+        for slot in sorted({e["params"][0] for e in local}):
+            if not performers.get(slot):
+                continue
+            track = [e for e in original if e["params"][0] == slot]
+            normalized_track = [e for e in normalized if e["params"][0] == slot]
+            for start, stop in mouth_event_model.isolated_episodes(track, row["raw_time"], end):
+                events = [e for e in track if start <= e["raw_time"] < stop]
+                for trial_profile, candidate in profiles:
+                    if any(e["params"][2] not in set(trial_profile) | {8, 28} for e in events):
+                        continue
+                    compiled, detail = compile_track({**row, "_selection_start": start}, readings[i + 1],
+                        track, stop, True, trial_profile, normalized_track)
+                    classes = detail.get("expected_classes", "")
+                    if compiled["mode"] != "timed" or len(classes) < 8 or len(set(classes)) < 3:
+                        continue
+                    covered = {j for span in compiled["spans"] for j in range(span["start"], span["start"] + span["length"])}
+                    cursor, complete = 0, True
+                    for char in row["text"]:
+                        complete = complete and (cursor in covered or char in fmt.DECORATIONS)
+                        cursor += fmt.utf16_length(char)
+                    if not complete:
+                        continue
+                    detail.update(isolated_episode={"start_raw": start, "end_raw": stop,
+                        "basis": "本行全部唱法仅在一个长中性间隔隔离段内匹配；段外事件未关联本行，不宣称其声学身份"},
+                        selected_slot=slot, candidate=True, published=True)
+                    if candidate:
+                        detail["conditional_profile"] = candidate
+                    successes[json.dumps(compiled, ensure_ascii=False, sort_keys=True)] = (compiled, detail)
+        if len(successes) == 1:
+            compiled, detail = next(iter(successes.values()))
+            detail.setdefault("prior_reason", evidence_rows[i]["reason"])
+            evidence_rows[i].update(detail)
+            document["lines"][i] = compiled
+        elif successes:
+            evidence_rows[i]["episode_rejection"] = "多个隔离段都能完整匹配但时间不同，保持回退"
+
+
 def build(cache: Path, output: Path, allow_proxy: bool = False, allow_group: bool = False) -> dict:
     """统一处理显式单曲的所有行，生成确定性审计和可回退时间旁路，不写入游戏。"""
     timeline = json.loads(cache.read_text(encoding="utf-8"))
-    profile, ignored = dict(PROFILE), {28}
+    profile, ignored, conditional_profiles = dict(PROFILE), {28}, []
     profile_path = cache.parent / "mouth-profiles.json"
     if profile_path.exists():
         learned = json.loads(profile_path.read_text(encoding="utf-8-sig"))
@@ -601,6 +994,7 @@ def build(cache: Path, output: Path, allow_proxy: bool = False, allow_group: boo
                 raise ValueError("口型候选覆盖了既有含义或包含无效类别。")
             profile[code] = vowel
         ignored = {8, 28}
+        conditional_profiles = learned.get("conditional_per_pv_profiles", {}).get(str(timeline["pv_id"]), [])
     rows = read_srt_binding(cache, timeline)
     ruby_path = cache.with_suffix(".ruby.tsv")
     audit_path = cache.with_suffix(".ruby.audit.json")
@@ -713,8 +1107,17 @@ def build(cache: Path, output: Path, allow_proxy: bool = False, allow_group: boo
     if allow_group and profile_ok:
         recover_adjacent_tails(rows, by_index, document, evidence_rows, original_mouths, mouths, profile, performers)
         recover_leading_mouths(rows, by_index, document, evidence_rows, original_mouths, mouths, profile, performers)
+        retry_conditional_profiles(rows, by_index, document, evidence_rows, original_mouths, mouths, profile, conditional_profiles, performers)
+        retry_isolated_episodes(rows, by_index, document, evidence_rows, original_mouths, mouths, profile, conditional_profiles, performers)
+        shared_readings = {index: {**row, "_allow_shared_runs": True} for index, row in by_index.items()}
+        retry_conditional_profiles(rows, shared_readings, document, evidence_rows, original_mouths, mouths, profile,
+                                   [{"mapping": {}}] + conditional_profiles, performers, True)
+        recover_three_line_windows(rows, by_index, document, evidence_rows, original_mouths, mouths, profile, performers)
+        retry_long_e_pronunciations(rows, by_index, document, evidence_rows, original_mouths, mouths, profile, conditional_profiles, performers)
         if any(r.get("mouth_lead") for r in evidence_rows):
             document["schema_version"] = 3
+    if allow_group and not any(c["name"] in {"EDIT_MOUTH", "EDIT_MOUTH_ANIM"} for c in commands):
+        recover_branch_consensus(rows, by_index, document, evidence_rows, original_mouths, profile, performers)
     for compiled, evidence in zip(document["lines"], evidence_rows):
         evidence["candidate"] = compiled["mode"] == "timed"
         if not allow_proxy:
@@ -728,6 +1131,7 @@ def build(cache: Path, output: Path, allow_proxy: bool = False, allow_group: boo
                         "ruby": source_reader.digest(ruby_path), "reading_audit": source_reader.digest(audit_path),
                         "dsc": source_reader.digest(Path(timeline["source"]["dsc"])),
                         "event_model": source_reader.digest(Path(mouth_event_model.__file__)),
+                        "reading_model": source_reader.digest(Path(reading.__file__)),
                         "generator": source_reader.digest(Path(__file__))},
              "line_count": len(rows), "candidate_lines": sum(row["candidate"] for row in evidence_rows),
              "published_lines": sum(row["mode"] == "timed" for row in document["lines"]),
