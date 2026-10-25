@@ -2,7 +2,7 @@
 
 2026-10-25。用户授权的离线研究；未改生产口型算法、运行时、覆盖表或安装目录。该文档由子代理独立维护，STATUS/PLAN及整合交付由主代理统一更新。
 
-**结论：值得做，先用Yohane的声学token时段做Dear小实验；Qwen作为独立比较，auto-lrc暂作实现参考。三者都不能直接等同于可靠的逐假名边界。** 本轮已核官方说明与源码，并实际定位、解码、裁剪本机音频；没有下载模型、运行推理、上传音频或验证听感，不能宣称补好了Dear两行。
+**结论：值得做，先用Yohane的声学token时段做Dear小实验；Qwen作为独立比较，auto-lrc暂作实现参考。三者都不能直接等同于可靠的逐假名边界。** 本轮已核官方说明与源码，并实际定位、解码、裁剪本机音频；没有下载模型、运行推理或上传音频；后续用户已听验Dear首句A/B声道，不能宣称补好了Dear两行。
 
 ## 三个实现究竟输出什么
 
@@ -96,3 +96,9 @@ python artifacts/singing-alignment-research/prepare_dear_benchmark.py \
 ```
 
 本轮状态：SOURCE REVIEW VERIFIED / AUDIO DECODE AND CROP VERIFIED；MODEL INFERENCE、ACOUSTIC ACCURACY、LISTENING、IN-GAME EFFECT 均 NOT VERIFIED。
+
+## 用户听验补充（2026-10-25）
+
+用户实际听验已提供的Dear首句片段：B组即原文件零基声道2/3是非常清晰的人声，没有乐器；A组即0/1是纯伴奏。凭据artifacts/singing-alignment-research/dear-channel-listening.json绑定原音频及两个WAV哈希。此前“未听验”是研究时历史状态；本结论限于实际提供的首句片段，不外推全库或每个副歌。
+
+现有伴奏开关审计可复用为人声候选路由：309首歌词默认音频中299首为非空分轨候选、10首结构不满足，非空不自动证明干净人声。不需要先把Dear人声重新模型分离。若音频强制对齐通过实测，音频可作为主计时证据，口型作为独立校验/低信心行回退；不要求双通过、不简单平均、不用旧口型反推音频边界。原逐字渲染、汉字/Ruby跨度及哈希流水线继续复用。

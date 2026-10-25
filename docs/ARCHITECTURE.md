@@ -1,5 +1,9 @@
 # 当前架构
 
+## 隔离声学对齐基准（2026-10-25）
+
+scripts/align_singing_benchmark.py使用准备好的16k声道片段、锁定Yohane核心和本地日语CTC模型生成原token/音节/假名候选，scripts/analyze_singing_benchmark.py比较留边及负例；全部输出在artifacts/audio-character-timing/。保留Yohane长度比换算与模型名义帧步长，假名仅按实际罗马字token消费映射，不均分。先以人声/伴奏/静音/错词检验，production_eligible固定false，未接正式旁路、渲染或游戏Hook。详见AUDIO_CHARACTER_TIMING_PLAN.md。
+
 ## 第三版第三轮：完整读音约束与输入版本保护（2026-10-25）
 
 离线生成器mouth-proxy-v4保留原事件和旧成功输出优先，对失败行依次尝试独立曲内编号、长中性间隔片段、返回同姿态的短桥接、相邻三句联合及同元音共用组。共用事件只能把内部边界标为未知并合组，所有普通音节保持；归零策略仍保留源事件作时段终点。A/E复用只作充分多句两折证明后的本曲有限类别候选，每应用行仍须单值锚点，所有可行时间不同就拒绝。成功/失败分支须各自完整匹配且运行输出完全一致才可共识恢复，不读取游戏分支或新增Hook。
