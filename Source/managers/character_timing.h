@@ -17,6 +17,8 @@ struct CharacterTimingStep {
     long startMs = 0, endMs = 0;
     // 起止进度分子与公用分母。
     long from = 0, to = 0, denominator = 1;
+    // v5保留自动、人工、长音、尾音与混合来源，旧协议为空。
+    std::string evidence;
 };
 
 // 正文单字、词组或假名簇，几何缓存不属于磁盘合同。
@@ -39,6 +41,8 @@ struct CharacterRubyTiming {
     long startMs = 0, endMs = 0;
     // 相对Ruby词组起点的字形单元范围。
     mutable float left = 0, width = 0;
+    // v5注音跨度独立保存来源，不统一冒充原始CTC。
+    std::string evidence;
 };
 
 // Ruby词组在当前字号下的共享绘制位置。
@@ -57,12 +61,20 @@ struct CharacterLineTiming {
     bool mouthLead = false;
     // v4独立音频候选，保留与口型代理不同的证据类型。
     bool audioCtc = false;
+    // 原版MiliKara完整结果转换，与既有A/B隔离。
+    bool miliKara = false;
     // 正文和注音各自的时间数据。
     std::vector<CharacterTimingSpan> spans;
     std::vector<CharacterRubyTiming> rubies;
     // 随既有行几何缓存更新的Ruby词组几何。
     mutable std::vector<CharacterRubyGeometry> rubyGeometry;
 };
+
+// 来源参数仅接受v5公开的五种类别，未知标签必须拒绝。
+inline bool IsMiliKaraEvidence(const std::string& evidence) {
+    return evidence == "milikara_ctc" || evidence == "milikara_manual" || evidence == "milikara_held"
+        || evidence == "milikara_tail" || evidence == "milikara_mixed";
+}
 
 // 严格读取非负整数，拒绝溢出、符号和尾随字符。
 inline long ParseCharacterTimingInteger(const std::string& text) {
@@ -144,7 +156,7 @@ bool ReadCharacterTiming(std::istream& input, int pvId, std::vector<Line>& lines
     const std::string& srtHash, const std::string& rubyHash) {
     std::vector<CharacterLineTiming> parsed(lines.size());
     size_t current = 0, records = 0, bytes = 0;
-    bool metadata = false, allowDisplayTail = false, allowMouthLead = false, allowAudioCtc = false;
+    bool metadata = false, allowDisplayTail = false, allowMouthLead = false, allowAudioCtc = false, allowMiliKara = false;
     std::string record;
     try {
         while (std::getline(input, record)) {
@@ -161,13 +173,14 @@ bool ReadCharacterTiming(std::istream& input, int pvId, std::vector<Line>& lines
                 begin = tab + 1;
             }
             if (!metadata) {
-                if (fields.size() != 8 || fields[0] != "META" || (fields[1] != "1" && fields[1] != "2" && fields[1] != "3" && fields[1] != "4") || fields[4] != "ms" || fields[5] != "utf16"
+                if (fields.size() != 8 || fields[0] != "META" || (fields[1] != "1" && fields[1] != "2" && fields[1] != "3" && fields[1] != "4" && fields[1] != "5") || fields[4] != "ms" || fields[5] != "utf16"
                     || ParseCharacterTimingInteger(fields[2]) != pvId || ParseCharacterTimingInteger(fields[3]) != lines.size()
                     || srtHash.size() != 64 || rubyHash.size() != 64 || fields[6] != srtHash || fields[7] != rubyHash) return false;
                 metadata = true;
                 allowDisplayTail = fields[1] != "1";
                 allowMouthLead = fields[1] == "3";
                 allowAudioCtc = fields[1] == "4";
+                allowMiliKara = fields[1] == "5";
                 continue;
             }
             if (fields.size() < 2) return false;
@@ -178,6 +191,7 @@ bool ReadCharacterTiming(std::istream& input, int pvId, std::vector<Line>& lines
                 if (ParseCharacterTimingInteger(fields[2]) != line.startMs || ParseCharacterTimingInteger(fields[3]) != line.endMs
                     || UnescapeCharacterTimingText(fields[5]) != line.text || (fields[4] != "timed" && fields[4] != "fallback")) return false;
                 parsed[current++].timed = fields[4] == "timed";
+                parsed[current - 1].miliKara = allowMiliKara;
                 continue;
             }
             if (!current || number != current || !parsed[current - 1].timed) return false;
@@ -197,7 +211,7 @@ bool ReadCharacterTiming(std::istream& input, int pvId, std::vector<Line>& lines
                 timing.spans.push_back(span);
             } else if (fields[0] == "STEP") {
                 if (fields.size() != 10 || timing.spans.empty() || ParseCharacterTimingInteger(fields[2]) != timing.spans.size()
-                    || (allowAudioCtc ? fields[9] != "audio_ctc" : (fields[9] != "mouth_proxy" && !(allowDisplayTail && fields[9] == "display_end_proxy")
+                    || (allowMiliKara ? !IsMiliKaraEvidence(fields[9]) : allowAudioCtc ? fields[9] != "audio_ctc" : (fields[9] != "mouth_proxy" && !(allowDisplayTail && fields[9] == "display_end_proxy")
                         && !(allowMouthLead && fields[9] == "mouth_lead_proxy")))) return false;
                 timing.audioCtc |= allowAudioCtc;
                 timing.displayTail |= fields[9] == "display_end_proxy";
@@ -205,18 +219,19 @@ bool ReadCharacterTiming(std::istream& input, int pvId, std::vector<Line>& lines
                 if (ParseCharacterTimingInteger(fields[3]) != steps.size() + 1 || steps.size() >= 4096) return false;
                 CharacterTimingStep step{ ParseCharacterTimingInteger(fields[4]), ParseCharacterTimingInteger(fields[5]),
                     ParseCharacterTimingInteger(fields[6]), ParseCharacterTimingInteger(fields[7]), ParseCharacterTimingInteger(fields[8]) };
+                if (allowMiliKara) step.evidence = fields[9];
                 const bool lead = fields[9] == "mouth_lead_proxy";
                 if (lead && (timing.spans.size() != 1 || !steps.empty() || step.startMs >= line.startMs
                     || step.startMs < (std::max)(0L, line.startMs - 1000) || step.endMs <= line.startMs)) return false;
                 timing.mouthLead |= lead;
-                if (step.endMs <= step.startMs || (!lead && step.startMs < (allowAudioCtc ? (std::max)(0L, line.startMs - 1000) : line.startMs))
-                    || (long long)step.endMs > (long long)line.endMs + (allowAudioCtc ? 1000 : 0) || !step.denominator
+                if (step.endMs <= step.startMs || (!lead && step.startMs < ((allowAudioCtc || allowMiliKara) ? (std::max)(0L, line.startMs - 1000) : line.startMs))
+                    || (long long)step.endMs > (long long)line.endMs + ((allowAudioCtc || allowMiliKara) ? 1000 : 0) || !step.denominator
                     || step.from >= step.to || step.to > step.denominator || (!steps.empty()
                     && (step.startMs < steps.back().endMs || step.from != steps.back().to || step.denominator != steps.back().denominator))
                     || (steps.empty() && step.from != 0)) return false;
                 steps.push_back(step);
             } else if (fields[0] == "RUBY") {
-                if (fields.size() != 8 || (allowAudioCtc ? fields[7] != "audio_ctc" : (fields[7] != "mouth_proxy" && !(allowDisplayTail && fields[7] == "display_end_proxy")
+                if (fields.size() != 8 || (allowMiliKara ? !IsMiliKaraEvidence(fields[7]) : allowAudioCtc ? fields[7] != "audio_ctc" : (fields[7] != "mouth_proxy" && !(allowDisplayTail && fields[7] == "display_end_proxy")
                     && !(allowMouthLead && fields[7] == "mouth_lead_proxy")))
                     || timing.rubies.size() >= 16384) return false;
                 timing.displayTail |= fields[7] == "display_end_proxy";
@@ -224,14 +239,15 @@ bool ReadCharacterTiming(std::istream& input, int pvId, std::vector<Line>& lines
                 if (!id || id > line.rubySpans.size()) return false;
                 CharacterRubyTiming ruby{ id - 1, (size_t)ParseCharacterTimingInteger(fields[3]), (size_t)ParseCharacterTimingInteger(fields[4]),
                     ParseCharacterTimingInteger(fields[5]), ParseCharacterTimingInteger(fields[6]) };
+                if (allowMiliKara) ruby.evidence = fields[7];
                 const auto text = CharacterTimingWide(line.rubySpans[ruby.span].ruby);
                 const bool lead = fields[7] == "mouth_lead_proxy";
                 if (lead && (!timing.rubies.empty() || ruby.start != 0 || ruby.startMs >= line.startMs
                     || ruby.startMs < (std::max)(0L, line.startMs - 1000) || ruby.endMs <= line.startMs || !timing.mouthLead)) return false;
                 if (!ruby.length || ruby.start > text.size() || ruby.length > text.size() - ruby.start
                     || !IsCharacterTimingBoundary(text, ruby.start) || !IsCharacterTimingBoundary(text, ruby.start + ruby.length)
-                    || ruby.endMs <= ruby.startMs || (!lead && ruby.startMs < (allowAudioCtc ? (std::max)(0L, line.startMs - 1000) : line.startMs))
-                    || (long long)ruby.endMs > (long long)line.endMs + (allowAudioCtc ? 1000 : 0)) return false;
+                    || ruby.endMs <= ruby.startMs || (!lead && ruby.startMs < ((allowAudioCtc || allowMiliKara) ? (std::max)(0L, line.startMs - 1000) : line.startMs))
+                    || (long long)ruby.endMs > (long long)line.endMs + ((allowAudioCtc || allowMiliKara) ? 1000 : 0)) return false;
                 timing.rubies.push_back(ruby);
             } else return false;
         }
@@ -242,7 +258,7 @@ bool ReadCharacterTiming(std::istream& input, int pvId, std::vector<Line>& lines
             if (timing.spans.empty()) return false;
             const auto text = CharacterTimingWide(lines[i].text);
             std::vector<bool> covered(text.size(), false);
-            long previousEnd = (timing.mouthLead || timing.audioCtc) ? (std::max)(0L, lines[i].startMs - 1000) : lines[i].startMs;
+            long previousEnd = (timing.mouthLead || timing.audioCtc || timing.miliKara) ? (std::max)(0L, lines[i].startMs - 1000) : lines[i].startMs;
             for (const auto& span : timing.spans) {
                 if (span.steps.empty() || span.steps.back().to != span.steps.back().denominator || span.steps.front().startMs < previousEnd) return false;
                 previousEnd = span.steps.back().endMs;
@@ -251,7 +267,7 @@ bool ReadCharacterTiming(std::istream& input, int pvId, std::vector<Line>& lines
             for (size_t c = 0; c < text.size(); ++c) if (!covered[c] && !IsCharacterTimingDecoration(text[c])) return false;
             for (size_t group = 0; group < lines[i].rubySpans.size(); ++group) {
                 size_t cursor = 0;
-                long end = (timing.mouthLead || timing.audioCtc) ? (std::max)(0L, lines[i].startMs - 1000) : lines[i].startMs;
+                long end = (timing.mouthLead || timing.audioCtc || timing.miliKara) ? (std::max)(0L, lines[i].startMs - 1000) : lines[i].startMs;
                 for (const auto& ruby : timing.rubies) if (ruby.span == group) {
                     if (ruby.start != cursor || ruby.startMs < end) return false;
                     cursor += ruby.length; end = ruby.endMs;

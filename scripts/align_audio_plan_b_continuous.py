@@ -10,9 +10,10 @@ import time
 
 from align_singing_benchmark import ChineseParser, digest, load_reviewed_core, prepare_model, read_wave, save
 from run_audio_plan_b import ROOT, log
+from audit_audio_clock import audio_clock
 
 
-def align_song(engine, modules, manifest: dict, readings: list[dict], waveform, label: str, offset: int, output: Path) -> dict:
+def align_song(engine, modules, manifest: dict, readings: list[dict], waveform, label: str, offset: int, output: Path, save_emission: bool = False) -> dict:
     """所有行一次消费完整已知读音，再按原行词数分回，不允许相邻句倒序交叠。"""
     import torch
     lyrics = modules[1].Lyrics("\n".join(r["romaji"] for r in readings))
@@ -25,6 +26,11 @@ def align_song(engine, modules, manifest: dict, readings: list[dict], waveform, 
     torch.cuda.reset_peak_memory_stats()
     started = time.perf_counter()
     emission, words = engine.align(tokens, waveform, 16000)
+    # 原始帧保存参数：短上下文复核需要留存可独立重验的声学概率，不修改第三方模型。
+    if save_emission:
+        import numpy as np
+        output.mkdir(parents=True,exist_ok=True)
+        np.savez_compressed(output/(label+".emission.npz"),log_probabilities=emission.detach().cpu().numpy())
     torch.cuda.synchronize()
     seconds = time.perf_counter() - started
     ratio = waveform.shape[1] / 16 / emission.shape[1]
@@ -32,6 +38,7 @@ def align_song(engine, modules, manifest: dict, readings: list[dict], waveform, 
     cursor = 0
     records = []
     for number, (line, reading) in enumerate(zip(lyrics.lines, readings), 1):
+        number=reading.get("runtime_index",number)
         word_count = len(line.transcript)
         spans = [s for word in words[cursor:cursor + word_count] for s in word]
         cursor += word_count
@@ -44,6 +51,9 @@ def align_song(engine, modules, manifest: dict, readings: list[dict], waveform, 
                   "context": "whole_song", "crop_start_ms": offset, "tokens": token_rows, "status": "连续整曲原始候选，精度未验收",
                   "production_eligible": False, "acoustic_error_ms": None, "nominal_frame_stride_ms": 20,
                   "yohane_ratio_ms": ratio, "model_audio_seconds": waveform.shape[1] / 16000}
+        result["timestamp_clock"] = "pv"
+        result["audio_to_pv_ms"] = manifest["audio_clock"]["offset_ms"]
+        result["mean_token_score"] = sum(t["score"] for t in token_rows)/len(token_rows)
         item = items.get(number)
         if item and "".join(u["roman"] for u in item["reading_units"]) == "".join(line.transcript):
             units, position = [], 0
@@ -76,19 +86,29 @@ def run(args) -> None:
         target = root / "songs" / f"PV{pv:03d}"
         target.mkdir(parents=True, exist_ok=True)
         try:
-            source = ROOT / "artifacts/audio-plan-b/songs" / f"PV{pv:03d}"
+            source = args.audio_dir / "songs" / f"PV{pv:03d}"
             manifest = json.loads((source / "input-manifest.json").read_text(encoding="utf-8"))
             audit = json.loads((cache / f"PV{pv:03d}.ruby.audit.json").read_text(encoding="utf-8"))
             readings = sorted([r for r in audit["rows"] if r.get("runtime_index")], key=lambda r: r["runtime_index"])
+            items = {r["runtime_line"]:r for r in manifest["items"]}
+            for reading in readings:
+                item=items.get(reading["runtime_index"])
+                if item and item.get("source_romaji")==reading["romaji"]:
+                    reading["source_romaji"]=reading["romaji"]
+                    reading["romaji"]=item["romaji"]
             if len(readings) != manifest["line_count"] or any(not r.get("romaji") for r in readings):
                 raise ValueError("整曲有缺失已知读音，未丢弃歌词强配。")
+            clock = audio_clock(json.loads((cache / f"PV{pv:03d}.json").read_text(encoding="utf-8")))
+            if clock["offset_ms"] is None:
+                raise ValueError("音乐起点存在歧义，整曲路径不能猜PV时钟。")
+            manifest["audio_clock"] = clock
             waveform = read_wave(source / "vocal.wav")
             details = []
             for label, value, offset in [("vocal", waveform, 0), ("vocal_trim250", waveform[:,4000:-4000], 250)]:
                 log(root, f"PV{pv:03d}开始整曲连续对齐：{len(readings)}行，输入{value.shape[1]/16000:.1f}秒。")
-                details.append(align_song(engine, modules, manifest, readings, value, label, offset, target))
+                details.append(align_song(engine, modules, manifest, readings, value, label, offset + clock["offset_ms"], target))
                 log(root, f"PV{pv:03d}整曲路径完成，用时{details[-1]['seconds']:.2f}秒。")
-            shutil.copy2(source / "input-manifest.json", target / "input-manifest.json")
+            save(target / "input-manifest.json", manifest)
             save(target / "continuous-audit.json", {"model": locked["revision"], "source_audio_sha256": digest(source / "vocal.wav"),
                                                     "runner_sha256": digest(Path(__file__)), "details": details, "acoustic_accuracy": "未验收"})
         except Exception as error:
@@ -105,6 +125,8 @@ def main() -> int:
     parser.add_argument("-h", "--help", action="help", help="显示帮助")
     # 曲号参数：优先用户六图涉及的Dear与愛の詩。
     parser.add_argument("--pv-ids", default="45,809", help="逗号分隔曲号")
+    # 声学输入目录参数：可使用本轮明确假名规范化清单，默认兼容历史B结果。
+    parser.add_argument("--audio-dir",type=Path,default=ROOT/"artifacts/audio-plan-b",help="本轮输入清单与全曲音频目录")
     # 输出目录参数：独立保存整曲路径，禁止覆盖旧逐句音频证据。
     parser.add_argument("--output-dir", type=Path, default=ROOT / "artifacts/audio-plan-b-context-20261026", help="连续对齐实验目录")
     args = parser.parse_args()

@@ -51,7 +51,8 @@ Config& FontManager::FromConfig(Config& cfg) {
 	shadowColor = cfg.shadowColor;
 	strokeSize = cfg.strokeSize;
 	shadowOffset = cfg.shadowOffset;
-	showGUI = cfg.showFontManagerGUI;
+	// 字体窗口与歌词及工具窗口共用显示状态，兼容旧配置中的不同初始值。
+	showGUI = cfg.showLyricsManagerGUI;
 	return cfg;
 }
 Config& FontManager::ToConfig(Config& cfg) {
@@ -135,6 +136,7 @@ void FontManager::RebuildFonts() {
 		uiConfig.MergeMode = true;
 		// 常用中文范围不含所有工具文字，补齐两项模块的中文字符，避免显示问号。
 		ImFontGlyphRangesBuilder uiBuilder;
+		uiBuilder.AddText(u8"打歌自动录制并筛选保留策略全部完成通关弃片目录未知成绩或录像异常待检查后重试上一局独立结果开始时固定");
 		uiBuilder.AddRanges(io.Fonts->GetGlyphRangesChineseSimplifiedCommon());
 		uiBuilder.AddText(u8"逐行歌手颜色启用合唱柔和渐变关闭融合纯本曲标记未识别使用默认其他初音镜铃连巡填充描边已阴影恢复此保存重新读取即时预览包含四色上下取消整句横向");
         uiBuilder.AddText(u8"实验逐字填唱口型时间真实发声精度未验证未解行保持整句渐变当前曲目可用");
@@ -216,7 +218,7 @@ void FontManager::OnFrame() {
 void FontManager::OnImGUI() {
 	if (!showGUI) return;
 	ImGui::SetNextWindowBgAlpha(0.5);
-	ImGui::Begin("Fonts [Ctrl+F]");
+	ImGui::Begin("Fonts [Ctrl+G]");
 	ImGui::Text("Note : The settings here don't reflect automatically. You need to apply it first.");
 	ImGui::Text("Current charset size : %d", charset.size());
 	ImGui::Text("Fonts");

@@ -1,4 +1,6 @@
-# Hatsune Miku Project Diva Mega Mix+ (M39's+) FreeType Lyrics Renderer Mod
+# DivaKaraoke
+
+卡拉OK模块使用 `DivaKaraoke/DivaKaraoke.dll` 名称；基于原 MMFreeLyrics 继续开发，保留原作者署名和许可资料。独立录制模块仍是 `DivaObsRecorder`，两者没有合并。
 
 当前全曲库逐字/词组验收版见[全库使用与边界](docs/CHARACTER_TIMING_LIBRARY.md)，按每行实际数据启用，未解行保持整句渐变。
 

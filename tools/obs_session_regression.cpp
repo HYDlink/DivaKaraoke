@@ -2,6 +2,8 @@
 #include <atomic>
 #include <thread>
 #include <condition_variable>
+#include <deque>
+#include <managers/obs_native_score.h>
 #define private public
 #include <managers/obs_manager.h>
 #undef private
@@ -111,10 +113,169 @@ bool VerifySinglePvEnd() {
     return nextStarted;
 }
 
+// 用生产管理器验证结算后重试的旧局终态排队、冻结成绩和中途弃片。
+bool VerifyRhythmAttempts() {
+    ObsAttemptResult perfect{ true, 5, 100, 1, 0, 0, 0, 12345, 101 };
+    for (int policy = 0; policy < 4; ++policy) {
+        if (EvaluateObsResult(perfect, policy) != (policy == 3 ? ObsDisposition::Discard : ObsDisposition::Keep)) return false;
+        auto failed = perfect; failed.grade = 0;
+        if (EvaluateObsResult(failed, policy) != ObsDisposition::Discard) return false;
+    }
+    if (EvaluateObsResult({}, 0) != ObsDisposition::Review) return false;
+    // 全部保留：FAILED与未结算终止都保留，坏数据仍待检查。
+    auto failedAll = perfect; failedAll.grade = 0;
+    if (EvaluateObsResult(failedAll, 4) != ObsDisposition::Keep || EvaluateObsResult(perfect, 4) != ObsDisposition::Keep) return false;
+    if (EvaluateObsResult({}, 4) != ObsDisposition::Review) return false;
+    ObsPvSession quitAll; quitAll.rhythm = true; quitAll.policy = 4; quitAll.Finish(1);
+    ObsPvSession quitFinished; quitFinished.rhythm = true; quitFinished.policy = 0; quitFinished.Finish(1);
+    if (quitAll.disposition != ObsDisposition::Keep || quitFinished.disposition != ObsDisposition::Discard) return false;
+    PvSelector selector{};
+    selector.PVID = 42; selector.diff = 2; selector.gameModeIndex = 0;
+    DivaPlaybackStatus clock{};
+    DivaPlaybackStatus2 playing{}; playing.isPlaying = 1;
+    PVWaitScreenInfoStruct info{}; info.Name = "成绩测试";
+    pvsel = &selector; playbackStatus = &clock; playbackStatus2 = &playing; PVWaitScreenInfo = &info;
+    ObsManager manager;
+    manager.initialized = true; manager.enabled = true; manager.autoRecordGame = true; manager.retentionPolicy = 2;
+    manager.discardAction = 1;
+    manager.OnGameState("PV POST PROCESS TASK");
+    manager.OnFrame(); clock.currentPlaybackTime = 0.1f; manager.OnFrame();
+    if (manager.session.discardAction != 1 || manager.session.policy != 2) return false;
+    manager.discardAction = 0; manager.retentionPolicy = 3;
+    manager.OnFrame();
+    if (manager.session.discardAction != 1 || manager.session.policy != 2) return false;
+    const auto first = manager.session.epoch;
+    manager.OnGameState("GameResultTask");
+    // 隔离样本只写测试管理器，不写游戏内存。
+    manager.session.result = perfect;
+    manager.session.resultReadAttempted = true;
+    selector.PVID = static_cast<unsigned>(-1);
+    manager.OnFrame();
+    if (!manager.session.active || !manager.session.resultSeen) return false;
+    manager.OnSongAudio("rom/sound/song/pv_042.ogg");
+    if (manager.session.epoch == first || manager.session.resultSeen) return false;
+    bool oldTerminal = false;
+    for (const auto& packet : manager.outgoing) {
+        std::istringstream input(packet);
+        std::vector<std::string> fields;
+        std::string word;
+        while (input >> word) fields.push_back(word);
+        if (fields.size() == 30 && fields[0] == "v6" && fields[2] == std::to_string(first) && fields[11] == "1") {
+            oldTerminal = fields[13] == "1" && fields[15] == "5" && fields[17] == "1" && fields[26] == "2";
+        }
+    }
+    if (!oldTerminal) return false;
+    selector.PVID = 42; clock.currentPlaybackTime = 0.0f;
+    manager.OnFrame(); clock.currentPlaybackTime = 0.1f; manager.OnFrame();
+    if (!manager.session.active || manager.session.result.valid) return false;
+    manager.OnGameState("PVsel");
+    if (!manager.session.finished || manager.session.disposition != ObsDisposition::Discard) return false;
+    // 结算不合格也继续录到离开结算画面，便于失败后直接重试时续录；离开时才以弃片结束。
+    manager.OnGameState("PV POST PROCESS TASK");
+    clock.currentPlaybackTime = 0.0f; manager.OnFrame();
+    clock.currentPlaybackTime = 0.1f; manager.OnFrame();
+    manager.OnGameState("GameResultTask");
+    manager.session.result = perfect;
+    manager.session.resultReadAttempted = true;
+    manager.OnResultReady();
+    if (manager.session.finished || !manager.session.active) return false;
+    manager.OnGameState("PVsel");
+    if (!manager.session.finished || manager.session.active || manager.session.disposition != ObsDisposition::Discard) return false;
+    clock.currentPlaybackTime = 0.2f; manager.OnFrame();
+    if (manager.session.active) return false;
+    // 中途启用只从下一局开始，不能把半局录像当成完整成绩录像。
+    manager.autoRecordGame = false;
+    manager.OnGameState("PV POST PROCESS TASK");
+    clock.currentPlaybackTime = 0.0f; manager.OnFrame();
+    clock.currentPlaybackTime = 0.1f; manager.OnFrame();
+    if (manager.session.armedAtStart) return false;
+    manager.autoRecordGame = true; manager.OnFrame();
+    if (manager.session.armedAtStart) return false;
+    // 结算不合格也继续录到离开结算画面，便于失败后直接重试时续录；离开时才以弃片结束。
+    manager.OnGameState("PV POST PROCESS TASK");
+    clock.currentPlaybackTime = 0.0f; manager.OnFrame();
+    clock.currentPlaybackTime = 0.1f; manager.OnFrame();
+    manager.OnGameState("GameResultTask");
+    manager.session.result = perfect;
+    manager.session.resultReadAttempted = true;
+    manager.OnResultReady();
+    if (manager.session.finished || !manager.session.active) return false;
+    manager.OnGameState("PVsel");
+    if (!manager.session.finished || manager.session.active || manager.session.disposition != ObsDisposition::Discard) return false;
+    clock.currentPlaybackTime = 0.2f; manager.OnFrame();
+    if (manager.session.active) return false;
+    // 中途启用只从下一局开始，不能把半局录像当成完整成绩录像。
+    manager.autoRecordGame = false;
+    manager.OnGameState("PV POST PROCESS TASK");
+    clock.currentPlaybackTime = 0.0f; manager.OnFrame();
+    clock.currentPlaybackTime = 0.1f; manager.OnFrame();
+    if (manager.session.armedAtStart) return false;
+    manager.autoRecordGame = true; manager.OnFrame();
+    if (manager.session.armedAtStart) return false;
+    pvsel = nullptr; playbackStatus = nullptr; playbackStatus2 = nullptr; PVWaitScreenInfo = nullptr;
+    return true;
+}
+
+// 生产管理器回放加载长停留、初次音频绑定、无加载页重试，PV与游戏都只建一个录像。
+bool VerifyLoadingRecording() {
+    for (const unsigned long long mode : {0ULL, 0x0101ULL}) {
+        PvSelector selector{}; selector.PVID = 207; selector.gameModeIndex = mode;
+        DivaPlaybackStatus clock{}; clock.currentPlaybackTime = 180.0f;
+        DivaPlaybackStatus2 playing{}; playing.isPlaying = 1;
+        PVWaitScreenInfoStruct info{}; info.Name = "上一首旧标题";
+        pvsel = &selector; playbackStatus = &clock; playbackStatus2 = &playing; PVWaitScreenInfo = &info;
+        ObsManager manager; manager.initialized = manager.enabled = manager.autoRecord = manager.autoRecordGame = true;
+        manager.includeLoading = true;
+        manager.OnGameState("PV_STAGE");
+        const auto first = manager.session.epoch;
+        if (!manager.session.active || !manager.session.loadingHold || !manager.title.empty()) return false;
+        for (int i = 0; i < 180; ++i) manager.OnFrame();
+        if (manager.session.epoch != first || manager.session.playbackStarted) return false;
+        // 局中改选项只能影响下一次；初次音频绑定不是重试，不得切成两个文件。
+        manager.includeLoading = false;
+        info.Name = "本曲正确标题";
+        manager.OnGameState("PV POST PROCESS TASK");
+        manager.OnSongAudio("rom/sound/song/pv_207.ogg");
+        if (manager.session.epoch != first || !manager.session.active) return false;
+        // 加载中选择对象暂时清空不等于取消；明确离曲事件仍负责结束。
+        selector.PVID = static_cast<unsigned>(-1); manager.OnFrame();
+        if (!manager.session.active || manager.session.epoch != first) return false;
+        selector.PVID = 207;
+        clock.currentPlaybackTime = 0.0f; manager.OnFrame();
+        clock.currentPlaybackTime = 0.1f; manager.OnFrame();
+        if (!manager.session.playbackStarted || manager.title != info.Name || manager.session.epoch != first) return false;
+        // 重试没有加载状态也必须建新attempt；勾选时在歌曲重载通知就开始，非等待加载画面出现。
+        manager.includeLoading = true;
+        clock.currentPlaybackTime = 30.0f; manager.OnFrame();
+        manager.OnSongAudio("rom/sound/song/pv_207.ogg");
+        if (!manager.session.active || manager.session.epoch == first || manager.session.awaitingFirstSong) return false;
+        const auto retry = manager.session.epoch;
+        clock.currentPlaybackTime = 0.0f; manager.OnFrame();
+        clock.currentPlaybackTime = 0.1f; manager.OnFrame();
+        if (!manager.session.playbackStarted || manager.session.epoch != retry) return false;
+        manager.OnGameState("PVsel");
+        if (manager.session.active) return false;
+        // 未勾选时维持原来播放时钟递增才录，加载中不提前；无加载状态的重试仍能录。
+        manager.includeLoading = false;
+        manager.OnGameState("PV_STAGE");
+        if (manager.session.active) return false;
+        manager.OnGameState("PV POST PROCESS TASK");
+        manager.OnSongAudio("rom/sound/song/pv_207.ogg");
+        clock.currentPlaybackTime = 0.0f; manager.OnFrame();
+        clock.currentPlaybackTime = 0.1f; manager.OnFrame();
+        if (!manager.session.active || !manager.session.playbackStarted) return false;
+    }
+    pvsel = nullptr; playbackStatus = nullptr; playbackStatus2 = nullptr; PVWaitScreenInfo = nullptr;
+    return true;
+}
+
 // 检查核心会话边界；失败时只输出中文，不访问真实游戏或 OBS。
 int main() {
     SetConsoleOutputCP(CP_UTF8);
+    if (!VerifyLoadingRecording()) { puts("加载画面及无加载页重试回归失败。"); return 16; }
+    puts("加载录制回归通过：PV/游戏、旧时钟/标题、初次音频不切片、无加载页重试及开关下一次生效。");
     if (!VerifyPublishChanges()) { puts("OBS 快照去重失败。"); return 12; }
+    if (!VerifyRhythmAttempts()) { puts("打歌attempt与结算冻结回归失败。"); return 15; }
     std::filesystem::create_directories("artifacts/obs-single-end");
     if (!VerifySinglePvEnd()) { puts("单曲自然结束、结束锁定或重播回归失败。"); return 13; }
     if (ObsPvSession::IsEndState("PAUSE_MENU_SWITCH") || ObsPvSession::IsEndState(nullptr)) return 14;
@@ -161,5 +322,6 @@ int main() {
     puts("OBS 会话回归通过：连续切歌、同曲循环、旧时钟保护、暂停及退出；未运行游戏。");
     puts("OBS 快照回归通过：重复帧跳过编码，全部协议字段变化仍立即发布。");
     puts("单曲结束回归通过：现场 PV805 结果状态、600 帧结尾停钟、播放标记仍为真、重播与下一首；人工暂停继续录制。");
+    puts("打歌回归通过：四策略、结果页PVID失效、旧局成绩冻结、终态队列、同曲重试和中途退出。");
     return 0;
 }

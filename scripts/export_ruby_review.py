@@ -85,7 +85,7 @@ def annotate_text(text: str, spans: list[dict]) -> tuple[str, list[str]]:
         if start > cursor:
             output.append(text[cursor:start])
         base = text[start:start + length]
-        if any(not KANJI_PATTERN.fullmatch(char) for char in base):
+        if not KANJI_PATTERN.search(base) or any(not (KANJI_PATTERN.fullmatch(char) or re.fullmatch(r'[ぁ-ゖァ-ヺー0-9０-９\s-]',char)) for char in base):
             warnings.append(f"注音跨度 {start}:{length} 覆盖了非汉字内容：{base}")
         output.append(f"{base}《{reading}》")
         covered.update(range(start, start + length))

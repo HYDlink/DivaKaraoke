@@ -41,6 +41,50 @@ void Require(bool condition, const char* description) {
     if (!condition) throw std::runtime_error(description);
 }
 
+// 验证弱界证据、局部预算、解析单调性、长音休止保护，以及开关和MiliKara独立。
+void VerifyVisualWipePostprocess() {
+    LyricLine line{0,2000,u8"おお"};
+    line.characterTiming.timed=true;
+    line.characterTiming.spans={{0,2,u8"おお","group",{{1000,1080,0,1,2},{1080,1480,1,2,2}}}};
+    line.characterTiming.spans[0].width=180;
+    PrepareVisualWipePostprocess(line,90);
+    Require(line.visualWipe.patches.size()==1 && line.visualWipe.patches[0].stage==2,"重复元音弱界未生成局部过渡");
+    const auto patch=line.visualWipe.patches[0];
+    const double duration=patch.end-patch.begin;
+    Require(std::abs(patch.c/duration-(patch.originalPositions[1]-patch.originalPositions[0])/(patch.originalTimes[1]-patch.originalTimes[0]))<1e-7
+        && std::abs((3*patch.a+2*patch.b+patch.c)/duration-(patch.originalPositions.back()-patch.originalPositions[1])/(patch.originalTimes.back()-patch.originalTimes[1]))<1e-7,
+        "局部曲线端点速度未衔接原运动");
+    Require(patch.end-patch.begin==80 && patch.maximumExtraShiftMs<=40,"局部过渡扩大偏移预算");
+    Require(VisualWipeTime(line.visualWipe,1080,0)==1080 && VisualWipeTime(line.visualWipe,900,2)==900
+        && VisualWipeTime(line.visualWipe,1500,2)==1500,"开关或片段外不再保持原曲线");
+    double before=-1;
+    for(double time=patch.begin;time<=patch.end;time+=.1) {
+        const double now=VisualWipeTime(line.visualWipe,time,2);
+        Require(now>=before && std::abs(now-time)<=80.00001,"局部曲线倒退或越预算");before=now;
+    }
+    Require(line.characterTiming.spans[0].steps[0].endMs==1080,"后处理改写原时间");
+    const double paused=VisualWipeTime(line.visualWipe,1080,2);
+    (void)VisualWipeTime(line.visualWipe,1040,2);(void)VisualWipeTime(line.visualWipe,1400,2);
+    Require(VisualWipeTime(line.visualWipe,1080,2)==paused,"暂停/倒放/跳转依赖上一帧");
+    auto scaled=line;scaled.characterTiming.spans[0].width*=2;PrepareVisualWipePostprocess(scaled,180);
+    Require(std::abs(VisualWipeTime(scaled.visualWipe,1080,2)-paused)<1e-7,"字号改变破坏归一化运动");
+    auto normal=line;normal.characterTiming.spans[0].reading=u8"きみ";PrepareVisualWipePostprocess(normal,90);
+    Require(normal.visualWipe.patches.empty(),"普通独立起音因速度比大被误改");
+    auto rest=line;rest.characterTiming.spans[0].steps[1].startMs+=180;PrepareVisualWipePostprocess(rest,90);
+    Require(rest.visualWipe.patches.empty(),"真实休止被连扫");
+    auto held=line;held.characterTiming.spans[0].steps[1].evidence="milikara_held";PrepareVisualWipePostprocess(held,90);
+    Require(held.visualWipe.patches.empty(),"推定长音被当成弱声学锚");
+    auto manual=line;manual.characterTiming.spans[0].steps[0].evidence="milikara_manual";PrepareVisualWipePostprocess(manual,90);
+    Require(manual.visualWipe.patches.empty(),"人工锚新增移动");
+    auto mili=line;mili.characterTiming.miliKara=true;PrepareVisualWipePostprocess(mili,90);
+    Require(mili.visualWipe.patches.empty(),"本轮依赖或改变MiliKara");
+    auto merged=line;merged.characterTiming.spans[0].reading=u8"おおおお";
+    merged.characterTiming.spans[0].steps={{1000,1080,0,1,4},{1080,1150,1,4,4}};PrepareVisualWipePostprocess(merged,90);
+    Require(merged.visualWipe.patches.size()==1 && merged.visualWipe.patches[0].stage==1,"预算内的整体弱组未合并");
+    auto over=patch;over.a=1000000;Require(!ValidateVisualWipePatch(over,10),"过冲曲线未拒绝");
+    std::cout<<"通过：局部弱界、P1/P2、解析单调及偏移、长音休止/人工保护、开关回退、MiliKara独立。\n";
+}
+
 // 离线逐段审计实际生产显示副本，检查顺序、可见速度及Dear已验收基线保持。
 // 用等效正文宽度连续求值，模拟每帧裁剪边界而不依赖上一帧状态。
 double CharacterDisplayAdvance(const CharacterLineTiming& timing, long time) {
@@ -332,10 +376,77 @@ void VerifyAudioSchemeSwitch(LyricManager& manager, PvSelector& selector, const 
     std::cout << "通过：A22/B24曲中即时切换、v4独立证据、非法版本/混合标签/越界原子拒绝。\n";
 }
 
-// 用真实管理器执行行级与字级生命周期回归。
+// 管理器、选曲器、隔离根目录和候选目录参数：验证MiliKara与A/B即时切换。
+void VerifyMiliKaraSwitch(LyricManager& manager, PvSelector& selector, const std::filesystem::path& root,
+    const std::filesystem::path& candidate) {
+    const std::filesystem::path a = "artifacts/v3-iteration-3/export/cache";
+    const std::filesystem::path b = "artifacts/audio-plan-b-display-20261026/game-preview/cache";
+    for (const auto* suffix : {".srt", ".ruby.tsv", ".timing.tsv"})
+        std::filesystem::copy_file(a/(std::string("PV045")+suffix), root/"lyrics"/(std::string("PV045")+suffix), std::filesystem::copy_options::overwrite_existing);
+    std::filesystem::copy_file(b/"PV045.timing.tsv", root/"lyrics/PV045.timing.audio.tsv", std::filesystem::copy_options::overwrite_existing);
+    const auto path = root/"lyrics/PV045.timing.milikara.tsv";
+    std::filesystem::copy_file(candidate/"PV045.timing.tsv", path, std::filesystem::copy_options::overwrite_existing);
+    manager.miliKaraCharacterTimingEnabled = false;
+    manager.audioCharacterTimingEnabled = false;
+    selector.PVID = 45; manager.OnLyricsBegin();
+    manager.audioCharacterTimingEnabled = true;
+    Require(manager.ReloadSelectedCharacterTiming(), "MiliKara切换测试无法加载原B");
+    Require(manager.lyricTimeline[0].characterTiming.audioCtc, "原B标识丢失");
+    manager.miliKaraCharacterTimingEnabled = true;
+    Require(manager.ReloadSelectedCharacterTiming(), "MiliKara曲中切换失败");
+    Require(manager.lyricTimeline[0].characterTiming.miliKara && !manager.lyricTimeline[0].characterTiming.audioCtc,
+        "MiliKara来源被错误标为原B");
+    size_t timed = 0; for (const auto& line : manager.lyricTimeline) timed += line.characterTiming.timed;
+    Require(timed == 24 && manager.audioCharacterTimingEnabled, "MiliKara改变了Dear完整性或原B选择");
+    const auto unavailable = root/"lyrics/PV045.timing.milikara.unavailable";
+    std::filesystem::rename(path, unavailable);
+    Require(!manager.ReloadSelectedCharacterTiming(), "缺MiliKara文件却暗中回到A/B");
+    for (const auto& line : manager.lyricTimeline) Require(!line.characterTiming.timed, "缺文件留下旧时间");
+    std::filesystem::rename(unavailable, path);
+    manager.miliKaraCharacterTimingEnabled = false;
+    Require(manager.ReloadSelectedCharacterTiming() && manager.lyricTimeline[0].characterTiming.audioCtc,
+        "关闭MiliKara没有恢复原B选择");
+    manager.audioCharacterTimingEnabled = false;
+    Require(manager.ReloadSelectedCharacterTiming(), "恢复原A失败");
+    timed = 0; for (const auto& line : manager.lyricTimeline) timed += line.characterTiming.timed;
+    Require(timed == 22 && !manager.lyricTimeline[0].characterTiming.miliKara, "原A22行基线不保持");
+    std::cout << "通过：原A22/原B24/MiliKara24即时切换、来源隔离、缺失回退和原选择恢复。\n";
+}
+
+// 文档、实际生产行和绑定哈希参数：验证v5来源隔离与非法标签拒绝。
+void VerifyMiliKaraEvidence(const std::string& document, const std::vector<LyricLine>& original,
+    int pvId, const std::string& srtHash, const std::string& rubyHash) {
+    const auto position = document.find("milikara_ctc");
+    Require(position != std::string::npos, "v5真实候选没有自动来源");
+    for (const auto* evidence : {"milikara_manual", "milikara_held", "milikara_tail", "milikara_mixed"}) {
+        auto content = document;
+        content.replace(position, std::string("milikara_ctc").size(), evidence);
+        std::istringstream input(content);
+        auto lines = original;
+        Require(ReadCharacterTiming(input, pvId, lines, srtHash, rubyHash), "v5合法来源被拒绝");
+        bool preserved = false;
+        for (const auto& line : lines) for (const auto& span : line.characterTiming.spans)
+            for (const auto& step : span.steps) preserved |= step.evidence == evidence;
+        Require(preserved, "v5来源未在生产内存保留");
+    }
+    for (const auto* evidence : {"audio_ctc", "mouth_proxy", "milikara_unknown"}) {
+        auto content = document;
+        content.replace(position, std::string("milikara_ctc").size(), evidence);
+        std::istringstream input(content);
+        auto lines = original;
+        Require(!ReadCharacterTiming(input, pvId, lines, srtHash, rubyHash), "v5接受了错误或未知来源");
+    }
+    auto content = document;
+    content.replace(5, 1, "4");
+    std::istringstream input(content);
+    auto lines = original;
+    Require(!ReadCharacterTiming(input, pvId, lines, srtHash, rubyHash), "旧v4接纳了MiliKara标签");
+}
+
 int main(int argc, char** argv) {
     SetConsoleOutputCP(CP_UTF8);
     try {
+        VerifyVisualWipePostprocess();
         const auto root = std::filesystem::absolute("artifacts/lyric-playlist-build/fixtures");
         std::filesystem::create_directories(root / "lyrics");
         wcscpy_s(DllFilePathBuffer, (root / "MMFreeLyrics.dll").c_str());
@@ -492,10 +603,17 @@ int main(int argc, char** argv) {
                     totalTimed += timed; ++line;
                 }
                 Require(line == manager.lyricTimeline.size(), "曲库字级行数不符"); ++checked;
+                std::ifstream originalInput(file.path(), std::ios::binary);
+                const std::string originalContent((std::istreambuf_iterator<char>(originalInput)), std::istreambuf_iterator<char>());
+                if (originalContent.rfind("META\t5\t", 0) == 0)
+                    VerifyMiliKaraEvidence(originalContent, manager.lyricTimeline, selector.PVID,
+                        CharacterTimingFileHash(batch/(stem+".srt")), CharacterTimingFileHash(batch/(stem+".ruby.tsv")));
                 if (displayAudit.is_open()) VerifyCharacterDisplay(manager.lyricTimeline, selector.PVID, displayAudit, motionAudit);
             }
             if (checked) std::cout << "通过：生产加载器核对" << checked << "首字级文件及" << totalTimed << "行可用状态。\n";
         }
+        if (argc > 1 && std::filesystem::exists(std::filesystem::path(argv[1])/"PV045.milikara.audit.json"))
+            VerifyMiliKaraSwitch(manager, selector, root, argv[1]);
         if (argc > 2 && std::string(argv[2]) != "--display-audit") VerifyAudioSchemeSwitch(manager, selector, root, argv[1], argv[2]);
         return 0;
     }

@@ -51,7 +51,8 @@ def render(song: Path, output: Path) -> None:
         with (output / f"row{number:02d}-encoder.log").open("wb") as error_log:
             process = subprocess.Popen(command, stdin=subprocess.PIPE, stderr=error_log)
             for index in range(round((end - start) / 40)):
-                timestamp = start + index * 40
+                # 音轨裁剪使用OGG时钟，染色求值使用已核实的PV时钟。
+                timestamp = start + index * 40 + item.get("audio_to_pv_ms", 0)
                 frame = Image.new("RGB", (1280, 720), "#101b2b")
                 draw = ImageDraw.Draw(frame)
                 draw.text((50, 32), f"Dear / PV045  |  方案B 第{number}句", font=fonts[0], fill="#e8f0fa")

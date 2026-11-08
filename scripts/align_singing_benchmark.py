@@ -133,6 +133,10 @@ def align_case(engine, modules, item: dict, waveform, romaji: str, label: str, o
               "audio_seconds": waveform.shape[1] / 16000, "tokens": token_rows, "syllables": syllables,
               "mean_token_score": float(np.mean([s["score"] for s in token_rows])),
               "acoustic_error_ms": None, "production_eligible": False}
+    # 原始帧仍属于裁剪音频，导出毫秒属于PV；明确保存两者换算，避免二次加偏移。
+    result["timestamp_clock"] = "pv"
+    result["audio_to_pv_ms"] = item.get("audio_to_pv_ms", 0)
+    result["audio_crop_start_ms"] = offset_ms - result["audio_to_pv_ms"]
     if engine.device.type == "cuda":
         result["gpu_peak_allocated_bytes"] = torch.cuda.max_memory_allocated()
     # 假名单元按自身实际罗马字token消费范围映射，不按字符数或整句时间均分。

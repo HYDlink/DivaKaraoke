@@ -5,6 +5,7 @@ import importlib.util
 from pathlib import Path
 import sys
 import tempfile
+import time
 import os
 
 spec = importlib.util.spec_from_file_location("obs_helper", Path(__file__).resolve().parents[1] / "tools" / "obs_helper.py")
@@ -17,6 +18,14 @@ class FakeObs:
     def __init__(self, active=False):
         self.socket = object()
         self.stop_generation = 0
+        self.stopped_events = 0
+        # 大于0时已停止事件延后到之后第N次请求才送达，模拟真实OBS事件晚于状态查询。
+        self.late_stopped_after = 0
+        self.pending_stopped = None
+        self.stopped_paths = []
+        # 大于0时StartRecord后前N次状态查询仍报未录制，模拟OBS异步启动。
+        self.start_delay_polls = 0
+        self.starting_polls = 0
         self.active = active
         self.calls = []
         self.lose_start_response = False
@@ -33,11 +42,22 @@ class FakeObs:
         self.calls.append(kind)
         if self.socket is None:
             self.socket = object()
+        if self.pending_stopped is not None:
+            self.pending_stopped -= 1
+            if self.pending_stopped <= 0:
+                self.pending_stopped = None
+                self.stop_generation += 1
+                self.stopped_events += 1
+                self.stopped_paths.append(self.output)
         if kind == "GetRecordStatus":
+            if self.starting_polls:
+                self.starting_polls -= 1
+                return {"outputActive": False}
             if self.remaining_polls:
                 self.remaining_polls -= 1
                 return {"outputActive": True}
-            return {"outputActive": self.active}
+            return {"outputActive": self.active,
+                    "outputDuration": int((time.monotonic() - self.started) * 1000) if self.active else 0}
         if kind == "GetRecordDirectory":
             return {"recordDirectory": self.directory.name}
         if kind == "GetProfileList":
@@ -53,6 +73,8 @@ class FakeObs:
         if kind == "StartRecord":
             self.output = str(Path(self.directory.name) / (self.template + ".mkv"))
             self.active = True
+            self.started = time.monotonic()
+            self.starting_polls = self.start_delay_polls
             if self.lose_start_response:
                 self.socket = None
                 raise RuntimeError("模拟启动响应丢失")
@@ -60,10 +82,25 @@ class FakeObs:
             self.active = False
             self.remaining_polls = self.stopping_polls
             self.stop_generation += 1
+            if self.late_stopped_after:
+                self.pending_stopped = self.late_stopped_after
+            else:
+                self.stop_generation += 1
+                self.stopped_events += 1
+                self.stopped_paths.append(self.output)
             Path(self.output).write_bytes(b"test")
             self.outputs.append(self.output)
             return {"outputPath": self.output}
         return {}
+
+    # 模拟用户在OBS里手动停止：文件落盘并发出停止事件，不经过本功能的StopRecord。
+    def external_stop(self):
+        self.active = False
+        Path(self.output).write_bytes(b"manual-stop")
+        self.outputs.append(self.output)
+        self.stop_generation += 2
+        self.stopped_events += 1
+        self.stopped_paths.append(self.output)
 
     # 模拟断线，重连后必须放弃旧所有权。
     def close(self):
@@ -100,7 +137,8 @@ def test_manual_ownership():
     controller = helper.RecordingController(obs)
     snapshot(controller)
     snapshot(controller, active=False)
-    assert obs.calls == ["GetRecordStatus"]
+    # 心跳只做只读状态查询以消费事件，人工录像绝不被启动、停止或改模板。
+    assert set(obs.calls) == {"GetRecordStatus"}
     obs = FakeObs()
     controller = helper.RecordingController(obs)
     snapshot(controller)
@@ -246,6 +284,39 @@ def test_delayed_stop():
     controller.shutdown()
 
 
+# 已停止事件晚到时立刻开下一首，新录像不能被误判为人工停止而失去归属。
+def test_late_stopped_event():
+    obs = FakeObs()
+    obs.late_stopped_after = 12
+    controller = helper.RecordingController(obs)
+    snapshot(controller)
+    snapshot(controller, epoch=2, pvid=824)
+    snapshot(controller, epoch=2, pvid=824)
+    assert controller.owner is not None and obs.pending_stopped is None
+    snapshot(controller, epoch=2, pvid=824, active=False)
+    assert obs.calls.count("StopRecord") == 2
+    controller.shutdown()
+
+
+# OBS异步启动：刚发出StartRecord时状态仍是未录制，不能当成人工停止而丢掉归属。
+def test_async_start():
+    obs = FakeObs()
+    obs.start_delay_polls = 3
+    controller = helper.RecordingController(obs)
+    snapshot(controller)
+    snapshot(controller)
+    assert controller.owner is not None
+    snapshot(controller, active=False)
+    assert obs.calls.count("StopRecord") == 1
+    # 重试式的停后立即开，叠加迟到停止事件与异步启动。
+    obs.late_stopped_after = 3
+    snapshot(controller, epoch=2)
+    snapshot(controller, epoch=3)
+    snapshot(controller, epoch=3)
+    assert controller.owner is not None
+    controller.shutdown()
+
+
 # 同一活跃会话重连时仅恢复遗留模板，绝不重复启动或停止未知录制。
 def test_recovery_while_active():
     obs = FakeObs()
@@ -318,7 +389,7 @@ def main():
     tests = [test_lifecycle, test_manual_ownership, test_lost_response,
              test_reconnect, test_watchdog, test_protocol, test_playlist_naming,
              test_filename_safety, test_template_failure_and_edits, test_template_recovery,
-             test_delayed_stop, test_recovery_while_active, test_named_pipe]
+             test_delayed_stop, test_recovery_while_active, test_named_pipe, test_late_stopped_event, test_async_start]
     for index, test in enumerate(tests, 1):
         try:
             test()

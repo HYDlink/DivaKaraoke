@@ -220,8 +220,22 @@ void PrepareCharacterTimingGeometry(const LyricLine& line, ImFont* font, float f
         span.left = font->CalcTextSizeA(fontSize, FLT_MAX, 0, line.text.c_str(), begin).x;
         span.width = font->CalcTextSizeA(fontSize, FLT_MAX, 0, begin, end).x;
     }
+    // 句内逗号等无声标点随前一发音连续填色，避免下一跨度起音时裁剪线瞬移一个字宽。
+    // 纯空格和引号继续保持既有留白；原始时间、发音跨度和Ruby时钟均不改。
+    if (timing.audioCtc && !timing.miliKara) {
+        const auto text = CharacterTimingWide(line.text);
+        for (size_t i = 1; i < timing.spans.size(); ++i) {
+            const auto& previous = timing.spans[i - 1];
+            const auto& next = timing.spans[i];
+            const size_t end = previous.start + previous.length;
+            if (end >= next.start || next.start > text.size()) continue;
+            const auto punctuation = [](wchar_t c) { return std::wstring(L"、。，,.!?！？…‥").find(c) != std::wstring::npos; };
+            if (!std::all_of(text.begin() + end, text.begin() + next.start, punctuation)) continue;
+            previous.width = next.left - previous.left;
+        }
+    }
     // B的行尾纯标点随最后发音一起填色；不增加发音或延长时间，A的已验收样式保持。
-    if (timing.audioCtc && !timing.spans.empty()) {
+    if ((timing.audioCtc || timing.miliKara) && !timing.spans.empty()) {
         const auto& last = timing.spans.back();
         const auto text = CharacterTimingWide(line.text);
         const size_t end = last.start + last.length;
@@ -258,6 +272,7 @@ void PrepareCharacterTimingGeometry(const LyricLine& line, ImFont* font, float f
             unit.width = boundaries[last] - boundaries[first] + spacing * (last - first);
         }
     }
+    PrepareVisualWipePostprocess(line,fontSize);
 }
 
 // 单声部正文保持一条裁剪边界，字间空档停止、同字多音节按各自时长变速。
@@ -265,9 +280,11 @@ float GetCharacterTimingWipeProgress(const LyricLine& line, long time, float lin
     const auto& spans = DisplayedCharacterTiming(line).spans;
     if (lineWidth <= 0 || spans.empty()) return 0;
     float x = 0;
+    const double visualTime=LyricManager_Inst.visualWipePostprocessEnabled
+        ? VisualWipeTime(line.visualWipe,time,LyricManager_Inst.visualWipePreviewStage):time;
     for (const auto& span : spans) {
-        if (time < span.steps.front().startMs) break;
-        const float progress = EvaluateCharacterTimingSpan(span, time);
+        if (visualTime < span.steps.front().startMs) break;
+        const float progress = visualTime==time ? EvaluateCharacterTimingSpan(span,time):EvaluateVisualWipeSpan(span,visualTime);
         x = span.left + span.width * progress;
         if (progress < 1) break;
     }
@@ -279,8 +296,11 @@ float GetCharacterTimingWipeProgress(const LyricLine& line, long time, float lin
 const char* CharacterTimingModeText(const LyricLine& line, bool enabled) {
     if (!enabled) return u8"整句渐变（逐字关闭）";
     if (!line.characterTiming.timed) return u8"整句渐变（未匹配）";
-    if (line.displayTiming.ready && line.displayTiming.capacityLimited) return u8"B显示窗不足：连续整句（精度未验收）";
-    if (line.displayTiming.ready && line.displayTiming.adjusted) return u8"B音频候选＋显示顺序/速度约束";
+    if (line.displayTiming.ready && line.displayTiming.capacityLimited) return line.characterTiming.miliKara
+        ? u8"MiliKara显示窗不足：连续整句（精度未验收）" : u8"B显示窗不足：连续整句（精度未验收）";
+    if (line.displayTiming.ready && line.displayTiming.adjusted) return line.characterTiming.miliKara
+        ? u8"MiliKara候选＋显示顺序/速度约束" : u8"B音频候选＋显示顺序/速度约束";
+    if (line.characterTiming.miliKara) return u8"MiliKara逐字/词组（保留人工及推定来源，待验收）";
     if (line.characterTiming.audioCtc) return u8"B音频逐字/词组（候选待验收）";
     if (line.characterTiming.mouthLead) return line.characterTiming.displayTail
         ? u8"逐字/词组（起唱先于换行，行尾随显示）" : u8"逐字/词组（起唱先于换行）";
@@ -294,6 +314,8 @@ const char* CharacterTimingModeText(const LyricLine& line, bool enabled) {
 void DrawCharacterTimedRuby(ImDrawList* list, ImFont* font, const ImVec2& position, const LyricLine& line,
     const KtvTextStyle& before, const KtvTextStyle& after, long time) {
     const auto& timing = DisplayedCharacterTiming(line);
+    const double visualTime=LyricManager_Inst.visualWipePostprocessEnabled
+        ? VisualWipeTime(line.visualWipe,time,LyricManager_Inst.visualWipePreviewStage):time;
     const auto clipMin = list->GetClipRectMin(), clipMax = list->GetClipRectMax();
     for (size_t group = 0; group < line.rubySpans.size(); ++group) {
         const auto& geometry = timing.rubyGeometry[group];
@@ -301,9 +323,10 @@ void DrawCharacterTimedRuby(ImDrawList* list, ImFont* font, const ImVec2& positi
         bool begun = false, complete = false;
         float cut = 0;
         for (const auto& unit : timing.rubies) if (unit.span == group) {
-            if (time < unit.startMs) { complete = false; break; }
+            if (visualTime < unit.startMs) { complete = false; break; }
             begun = true;
-            const float progress = CharacterTimingFraction(time, unit.startMs, unit.endMs);
+            const float progress = visualTime==time ? CharacterTimingFraction(time,unit.startMs,unit.endMs)
+                : (float)(std::max)(0.0,(std::min)(1.0,(visualTime-unit.startMs)/(unit.endMs-unit.startMs)));
             cut = unit.left + unit.width * progress;
             complete = progress >= 1;
             if (!complete) break;
@@ -510,6 +533,8 @@ Config& LyricManager::FromConfig(Config& cfg) {
 	ktvWipeEnabled = cfg.ktvWipeEnabled;
     characterTimingEnabled = cfg.characterTimingEnabled;
     audioCharacterTimingEnabled = cfg.audioCharacterTimingEnabled;
+    miliKaraCharacterTimingEnabled = cfg.miliKaraCharacterTimingEnabled;
+    visualWipePostprocessEnabled = cfg.visualWipePostprocessEnabled;
 	ktvPreviewEnabled = cfg.ktvPreviewEnabled;
 	ImGui::GetStyle().WindowBorderSize = cfg.WindowBorderSize;
 	ImGui::GetStyle().WindowRounding = cfg.WindowRounding;
@@ -543,6 +568,8 @@ Config& LyricManager::ToConfig(Config& cfg) {
 	cfg.ktvWipeEnabled = ktvWipeEnabled;
     cfg.characterTimingEnabled = characterTimingEnabled;
     cfg.audioCharacterTimingEnabled = audioCharacterTimingEnabled;
+    cfg.miliKaraCharacterTimingEnabled = miliKaraCharacterTimingEnabled;
+    cfg.visualWipePostprocessEnabled = visualWipePostprocessEnabled;
 	cfg.ktvPreviewEnabled = ktvPreviewEnabled;
 	cfg.WindowBorderSize = ImGui::GetStyle().WindowBorderSize;
 	cfg.WindowRounding = ImGui::GetStyle().WindowRounding;
@@ -695,7 +722,7 @@ bool LyricManager::ReloadSelectedCharacterTiming() {
     for (auto& line : lyricTimeline) { line.characterTiming = {}; line.displayTiming = {}; }
     if (loadedPvid < 0 || lyricTimeline.empty()) return false;
     const std::wstring prefix = L"lyrics\\PV" + (loadedPvid < 10 ? std::wstring(L"00") : loadedPvid < 100 ? std::wstring(L"0") : std::wstring()) + std::to_wstring(loadedPvid);
-    return LoadCharacterTimingSidecar(FullPathInDllFolder(prefix + (audioCharacterTimingEnabled ? L".timing.audio.tsv" : L".timing.tsv")),
+    return LoadCharacterTimingSidecar(FullPathInDllFolder(prefix + (miliKaraCharacterTimingEnabled ? L".timing.milikara.tsv" : audioCharacterTimingEnabled ? L".timing.audio.tsv" : L".timing.tsv")),
         FullPathInDllFolder(prefix + L".srt"), FullPathInDllFolder(prefix + L".ruby.tsv"));
 }
 
@@ -1041,9 +1068,12 @@ void LyricManager::OnImGUI() {
 		ImGui::Text("KTV Wipe Style");
 		ImGui::Checkbox("Enable left-to-right wipe", &ktvWipeEnabled);
         ImGui::Checkbox(u8"实验逐字填唱", &characterTimingEnabled);
+        ImGui::Checkbox(u8"局部扫光平滑（关闭恢复旧显示）", &visualWipePostprocessEnabled);
+        if (ImGui::Checkbox(u8"MiliKara：原版工作台候选（优先于A/B）", &miliKaraCharacterTimingEnabled))
+            ReloadSelectedCharacterTiming();
         if (ImGui::Checkbox(u8"方案B：音频对齐（取消回到A口型）", &audioCharacterTimingEnabled))
             ReloadSelectedCharacterTiming();
-        ImGui::TextUnformatted(audioCharacterTimingEnabled ? u8"当前方案B：独立音频候选，未解行整句回退" : u8"当前方案A：口型时间");
+        ImGui::TextUnformatted(miliKaraCharacterTimingEnabled ? u8"当前MiliKara：人工/自动来源分开，缺失或未解整句回退" : audioCharacterTimingEnabled ? u8"当前方案B：独立音频候选，未解行整句回退" : u8"当前方案A：口型时间");
         if (characterTimingEnabled) {
             size_t timedLines = 0, displayLines = 0, limitedLines = 0;
             for (const auto& row : lyricTimeline) {

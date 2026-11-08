@@ -95,7 +95,7 @@ def main() -> int:
     args.out_json.parent.mkdir(parents=True,exist_ok=True)
     args.out_json.write_text(json.dumps(report,ensure_ascii=False,indent=2)+'\n',encoding='utf-8')
     print(f"全量注音结构验证通过：{report['songs']} 首，{report['spans']} 个注音跨度；{report['changed_rows']} 行变化，{report['kanji_review_rows']} 个含汉字行待复核。")
-    print('对齐状态统计：'+str(report['statuses']))
+    print('对齐状态统计：'+str({{'aligned':'完整来源对齐','partial':'局部来源恢复','unmatched':'来源未匹配','ambiguous':'保留歧义','missing':'来源缺失'}.get(k,k):v for k,v in report['statuses'].items()}))
     print('差异与待复核报告：'+str(args.out_json))
     return 0
 

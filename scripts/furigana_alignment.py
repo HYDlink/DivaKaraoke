@@ -18,14 +18,14 @@ ROMAN = {
     'sa':'さ','shi':'し','si':'し','su':'す','se':'せ','so':'そ',
     'za':'ざ','ji':'じ','zi':'じ','zu':'ず','ze':'ぜ','zo':'ぞ',
     'ta':'た','chi':'ち','ti':'ち','tsu':'つ','tu':'つ','te':'て','to':'と',
-    'da':'だ','di':'ぢ','du':'づ','de':'で','do':'ど',
+    'da':'だ','di':'ぢ','du':'づ','dzu':'づ','de':'で','do':'ど',
     'na':'な','ni':'に','nu':'ぬ','ne':'ね','no':'の',
     'ha':'は','hi':'ひ','fu':'ふ','hu':'ふ','he':'へ','ho':'ほ',
     'ba':'ば','bi':'び','bu':'ぶ','be':'べ','bo':'ぼ',
     'pa':'ぱ','pi':'ぴ','pu':'ぷ','pe':'ぺ','po':'ぽ',
     'ma':'ま','mi':'み','mu':'む','me':'め','mo':'も',
     'ya':'や','yu':'ゆ','yo':'よ','ra':'ら','ri':'り','ru':'る','re':'れ','ro':'ろ',
-    'wa':'わ','wi':'うぃ','we':'うぇ','wo':'を','vu':'ゔ',
+    'ye':'いぇ','wa':'わ','wi':'うぃ','we':'うぇ','wo':'を','vu':'ゔ',
     'kya':'きゃ','kyu':'きゅ','kyo':'きょ','gya':'ぎゃ','gyu':'ぎゅ','gyo':'ぎょ',
     'sha':'しゃ','shu':'しゅ','sho':'しょ','sya':'しゃ','syu':'しゅ','syo':'しょ',
     'ja':'じゃ','ju':'じゅ','jo':'じょ','jya':'じゃ','jyu':'じゅ','jyo':'じょ',
@@ -43,7 +43,7 @@ for roman, kana in ROMAN.items():
     HIRA_ROMAN.setdefault(kana, []).append(roman)
 # 外来语表记与罗马音标准存在 ti/tu 歧义，只为正文固定假名提供这些变体。
 HIRA_ROMAN.update({'てぃ':['thi','ti'],'でぃ':['dhi','di'],'とぅ':['twu','tu'],'どぅ':['dwu','du'],
-                   'ぢ':['ji','di'],'づ':['zu','du'], 'ん':['n', 'nn'], 'ゐ':['wi','i'], 'ゑ':['we','e']})
+                   'ぢ':['ji','di'],'づ':['zu','du','dzu'], 'ん':['n', 'nn'], 'ゐ':['wi','i'], 'ゑ':['we','e']})
 
 
 @dataclass(frozen=True)
@@ -237,6 +237,54 @@ def normalize_source(value: str) -> tuple[str, set[int], dict[int, tuple[int,str
     return compact,boundaries,uppercase,words
 
 
+LOAN_ALIASES = {
+    'party':('paatii','paati'), 'time':('taimu',), 'again':('agein',),
+    'cafe':('kafe',), 'au':('',), 'lait':('ore',), 'orange':('orenji',),
+    'dress':('doresu',), 'defo':('defo',), 'no':('noo',), 'sleeve':('suriibu',),
+    'shakee':('sheke',), 'down':('daun',), 'cream':('kuriimu',),
+    'star':('sutaa',), 'story':('sutoorii',), 'love':('rabu',),
+    'wine':('wain',), 'hero':('hiiroo','hiro'), 'game':('geemu',),
+    'take':('teiku',), 'name':('neemu',), 'soda':('sooda',),
+    'more':('moa',), 'solo':('soro',), 'rave':('reibu',),
+    'same':('seimu',), 'care':('kea',), 'cute':('kyuuto',), 'mode':('moodo',),
+    'baby':('beibii','beibi'), 'music':('myuujikku',), 'dance':('dansu',),
+    'night':('naito',), 'dream':('doriimu',), 'heart':('haato',),
+    'light':('raito',), 'life':('raifu',), 'world':('waarudo',),
+    'girl':('gaaru',), 'boy':('booi',), 'happy':('happii','happi'),
+    'smile':('sumairu',), 'hello':('haroo',), 'rain':('rein',),
+    'blue':('buruu',), 'beat':('biito',), 'sound':('saundo',),
+    'sweet':('suiito',), 'show':('shoo',), 'kiss':('kisu',),
+    'computer':('konpyuutaa',), 'wish':('wisshu',), 'melody':('merodii',),
+    'skirt':('sukaato',), 'shortcake':('shootokeeki',), 'bus':('basu',),
+    'speed':('supiido',), 'shirt':('shatsu',), 'pink':('pinku',),
+    'melt':('meruto',), 'message':('messeeji',), 'shower':('shawaa',),
+    'candy':('kyandii','kyandi'), 'violet':('baioretto',), 'glass':('garasu','gurasu'),
+    'color':('karaa',), 'collection':('korekushon',), 'marginal':('maajinaru',),
+    'canvas':('kyanbasu',), 'red':('reddo',), 'technique':('tekunikku',),
+    'headphone':('heddohon',), 'stereo':('sutereo',), 'real':('riaru',),
+    'iced':('aisu',), 'cocoa':('kokoa',), 'milk':('miruku',), 'sandal':('sandaru',),
+    'arabesque':('arabesuku',), 'rhythm':('rizumu',), 'event':('ibento',),
+    'list':('risuto',), 'package':('pakkeeji',), 'requiem':('rekuiemu',),
+    'lesson':('ressun',), 'legato':('regaato',), 'display':('disupurei',),
+    'original':('orijinaru',), 'drama':('dorama',), 'bell':('beru',),
+    'illumination':('irumineeshon',), 'type':('taipu',), 'mark':('maaku',),
+    'finder':('faindaa',), 'period':('piriodo',), 'colorful':('karafuru',),
+    'stage':('suteeji',), 'bye':('bai',), 'juice':('juusu',),
+    'city':('shiti','siti'), 'underground':('andaaguraundo',), 'mayday':('meedee',),
+    'two':('tsuu','tuu'), 'door':('doa',), 'net':('netto',), 'virtual':('baacharu',),
+    'magic':('majikku',), 'black':('burakku',), 'gum':('gamu',), 'noise':('noizu',),
+    'note':('nooto',), 'oh':('oo','o'), 'yeah':('yee','iee','yei'),
+    'speaker':('supiikaa',), 'knife':('naifu',), 'puzzle':('pazuru',),
+    'harmony':('haamonii',), 'step':('suteppu',), 'page':('peeji',),
+    'yay':('yei',), 'service':('saabisu',), 'zigzag':('jiguzagu',),
+    'one':('wan',), 'gemini':('jemini',), 'call':('kooru',), 'lip':('rippu',),
+    'rule':('ruuru',), 'hop':('hoppu',), 'mail':('meeru',), 'bitter':('bitaa',),
+    'fever':('fiibaa',), 'monogram':('monoguramu',), 'bed':('beddo',),
+    'telecaster':('terekyasutaa',), 'kitchen':('kicchin',), 'tick':('tikku',), 'tock':('takku',),
+    'rock':('rokku',), 'roll':('rooru',), 'sun':('san',),
+}
+
+
 def align_lyric_reading(text: str, romaji: str, hints: list[dict], particles: set[int]) -> dict:
     """用有界动态规划完整消费唱法；并列最优路径只发布共同确定的汉字读音。"""
     source,boundaries,uppercase,words = normalize_source(romaji)
@@ -256,52 +304,7 @@ def align_lyric_reading(text: str, romaji: str, hints: list[dict], particles: se
     # 保存最优切分图，歧义不会因遍历顺序而被任意选中。
     # 外来语是有限的明确表记映射；每个候选仍须完整匹配正文片假名。
     # 此表不为汉字提供词典猜读，未知英文也不能吞掉任意片假名。
-    loan_aliases = {
-        'party':('paatii','paati'), 'time':('taimu',), 'again':('agein',),
-        'cafe':('kafe',), 'au':('',), 'lait':('ore',), 'orange':('orenji',),
-        'dress':('doresu',), 'defo':('defo',), 'no':('noo',), 'sleeve':('suriibu',),
-        'shakee':('sheke',), 'down':('daun',), 'cream':('kuriimu',),
-        'star':('sutaa',), 'story':('sutoorii',), 'love':('rabu',),
-        'wine':('wain',), 'hero':('hiiroo','hiro'), 'game':('geemu',),
-        'take':('teiku',), 'name':('neemu',), 'soda':('sooda',),
-        'more':('moa',), 'solo':('soro',), 'rave':('reibu',),
-        'same':('seimu',), 'care':('kea',), 'cute':('kyuuto',), 'mode':('moodo',),
-        'baby':('beibii','beibi'), 'music':('myuujikku',), 'dance':('dansu',),
-        'night':('naito',), 'dream':('doriimu',), 'heart':('haato',),
-        'light':('raito',), 'life':('raifu',), 'world':('waarudo',),
-        'girl':('gaaru',), 'boy':('booi',), 'happy':('happii','happi'),
-        'smile':('sumairu',), 'hello':('haroo',), 'rain':('rein',),
-        'blue':('buruu',), 'beat':('biito',), 'sound':('saundo',),
-        'sweet':('suiito',), 'show':('shoo',), 'kiss':('kisu',),
-        'computer':('konpyuutaa',), 'wish':('wisshu',), 'melody':('merodii',),
-        'skirt':('sukaato',), 'shortcake':('shootokeeki',), 'bus':('basu',),
-        'speed':('supiido',), 'shirt':('shatsu',), 'pink':('pinku',),
-        'melt':('meruto',), 'message':('messeeji',), 'shower':('shawaa',),
-        'candy':('kyandii','kyandi'), 'violet':('baioretto',), 'glass':('garasu','gurasu'),
-        'color':('karaa',), 'collection':('korekushon',), 'marginal':('maajinaru',),
-        'canvas':('kyanbasu',), 'red':('reddo',), 'technique':('tekunikku',),
-        'headphone':('heddohon',), 'stereo':('sutereo',), 'real':('riaru',),
-        'iced':('aisu',), 'cocoa':('kokoa',), 'milk':('miruku',), 'sandal':('sandaru',),
-        'arabesque':('arabesuku',), 'rhythm':('rizumu',), 'event':('ibento',),
-        'list':('risuto',), 'package':('pakkeeji',), 'requiem':('rekuiemu',),
-        'lesson':('ressun',), 'legato':('regaato',), 'display':('disupurei',),
-        'original':('orijinaru',), 'drama':('dorama',), 'bell':('beru',),
-        'illumination':('irumineeshon',), 'type':('taipu',), 'mark':('maaku',),
-        'finder':('faindaa',), 'period':('piriodo',), 'colorful':('karafuru',),
-        'stage':('suteeji',), 'bye':('bai',), 'juice':('juusu',),
-        'city':('shiti','siti'), 'underground':('andaaguraundo',), 'mayday':('meedee',),
-        'two':('tsuu','tuu'), 'door':('doa',), 'net':('netto',), 'virtual':('baacharu',),
-        'magic':('majikku',), 'black':('burakku',), 'gum':('gamu',), 'noise':('noizu',),
-        'note':('nooto',), 'oh':('oo','o'), 'yeah':('yee','iee','yei'),
-        'speaker':('supiikaa',), 'knife':('naifu',), 'puzzle':('pazuru',),
-        'harmony':('haamonii',), 'step':('suteppu',), 'page':('peeji',),
-        'yay':('yei',), 'service':('saabisu',), 'zigzag':('jiguzagu',),
-        'one':('wan',), 'gemini':('jemini',), 'call':('kooru',), 'lip':('rippu',),
-        'rule':('ruuru',), 'hop':('hoppu',), 'mail':('meeru',), 'bitter':('bitaa',),
-        'fever':('fiibaa',), 'monogram':('monoguramu',), 'bed':('beddo',),
-        'telecaster':('terekyasutaa',), 'kitchen':('kicchin',), 'tick':('tikku',), 'tock':('takku',),
-        'rock':('rokku',), 'roll':('rooru',), 'sun':('san',),
-    }
+    loan_aliases = LOAN_ALIASES
     word_by_start = {left:(right,source[left:right]) for left,right,_,_ in words}
 
     def loan_ends(cursor: int, unit: Unit) -> list[int]:

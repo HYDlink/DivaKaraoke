@@ -53,6 +53,8 @@ def uncertain_short_boundaries(item: dict, audio: dict) -> dict[int, str]:
 
 def compile_row(row: dict, item: dict, audio: dict) -> dict:
     """依据来源消费和原token时段构造正文及Ruby，不按整行或汉字数均分。"""
+    if item.get("number_candidates") and not audio.get("number_reading_verified"):
+        raise ValueError("数字候选尚未比较声学证据，禁止默认采用第一种读法。")
     units = audio["kana_units"]
     if [(u["kana"], u["roman"]) for u in units] != [(u["kana"], u["roman"]) for u in item["reading_units"]]:
         raise ValueError("声学假名未完整对应原读音。")
@@ -74,7 +76,7 @@ def compile_row(row: dict, item: dict, audio: dict) -> dict:
                 position += fmt.utf16_length(piece)
         for position, length, begin, end in groups:
             spans.append({"start": position, "length": length, "reading": "".join(u["kana"] for u in units[begin:end]),
-                          "granularity": "character" if length == 1 else "cluster" if end - begin == 1 else "group",
+                          "granularity": "group" if segment["kind"]=="latin" else "character" if length == 1 else "cluster" if end - begin == 1 else "group",
                           "_first_unit": begin, "_last_unit": end,
                           "steps": [{"start_ms": round(units[i]["start_ms"]), "end_ms": round(units[i]["end_ms"]),
                                      "from": i - begin, "to": i - begin + 1, "denominator": end - begin, "basis": "audio_ctc"} for i in range(begin, end)]})
@@ -140,6 +142,7 @@ def export(root: Path, cache: Path, output: Path) -> dict:
         path = root / "songs" / prefix / "input-manifest.json"
         manifest = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {"items": []}
         items = {r["runtime_line"]: r for r in manifest["items"]}
+        unresolved = {r["line"]: r["reason"] for r in manifest.get("unresolved_rows", [])}
         document = {"schema_version": 4, "pv_id": pv, "srt_sha256": digest(cache / (prefix + ".srt")),
                     "ruby_sha256": digest(cache / (prefix + ".ruby.tsv")), "lines": []}
         audit = []
@@ -147,6 +150,8 @@ def export(root: Path, cache: Path, output: Path) -> dict:
             row = {**original, "line": number}
             compiled = {"line": number, "text": row["text"], "start_ms": row["start_ms"], "end_ms": row["end_ms"], "mode": "fallback", "spans": [], "rubies": []}
             try:
+                if number not in items:
+                    raise ValueError(unresolved.get(number, "没有该行的完整声学输入清单，未进入对齐。"))
                 item = items[number]
                 if item["text"] != row["text"]:
                     raise ValueError("当前SRT正文与候选不符。")

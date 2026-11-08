@@ -49,6 +49,10 @@ public:
     bool characterTimingEnabled = false;
     // 方案B独立音频旁路，默认仍保留A口型。
     bool audioCharacterTimingEnabled = false;
+    // 原版MiliKara候选独立开关，优先于A/B且缺失时整句回退。
+    bool miliKaraCharacterTimingEnabled = false;
+    // 可独立回退的局部视觉扫光平滑；缺字段时保持旧效果。
+    bool visualWipePostprocessEnabled = false;
 	bool ktvPreviewEnabled;
 	// ImGui Styles
 	float WindowBorderSize;

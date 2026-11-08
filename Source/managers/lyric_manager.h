@@ -8,6 +8,7 @@
 #include <array>
 #include <managers/character_timing.h>
 #include <managers/character_display_timing.h>
+#include <managers/visual_wipe_postprocess.h>
 
 // 一个汉字词组对应的平假名 Ruby 标注，位置以原歌词的 Unicode 字符下标表示。
 struct RubySpan {
@@ -28,6 +29,8 @@ struct LyricLine {
     CharacterLineTiming characterTiming;
     // 仅B的显示顺序与可见时长副本，不覆盖原始声学或口型证据。
     CharacterDisplayTiming displayTiming;
+    // 局部运动曲线随字体几何准备缓存，原时间与既有显示副本保持。
+    mutable VisualWipeCache visualWipe;
 };
 
 class LyricManager {
@@ -156,6 +159,12 @@ public:
     bool characterTimingEnabled = false;
     // A口型与B音频使用独立文件，可在曲中即时切换。
     bool audioCharacterTimingEnabled = false;
+    // 原版工作台的独立v5时间候选，保留A/B切换状态。
+    bool miliKaraCharacterTimingEnabled = false;
+    // 全自动局部弱界后处理开关，关闭立即使用既有显示效果。
+    bool visualWipePostprocessEnabled = false;
+    // 仅离屏对照工具使用的阶段选择；游戏固定为P1+P2，不写入配置。
+    int visualWipePreviewStage = 2;
     bool ktvPreviewEnabled;
 
     bool useExternalLyrics;

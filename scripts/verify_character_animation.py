@@ -20,6 +20,10 @@ def verify(directory: Path, audio: Path) -> dict:
     if len(rows) != len(images) or len(images) < 3:
         raise ValueError("连续回放帧数不完整，不能作为动画验证。")
     starts = [int(r["time_ms"]) for r in rows]
+    height=int(rows[0]["height"])
+    if height not in {1080,2160} or any(int(r["height"])!=height for r in rows):
+        raise ValueError("只接受同一实际1080p或4K回放批次。")
+    scale=height/1080
     if any(b - a not in {16, 17} for a, b in zip(starts, starts[1:])):
         raise ValueError("回放不是连续60Hz采样。")
     state_path = directory / "lyric-state.csv"
@@ -31,16 +35,17 @@ def verify(directory: Path, audio: Path) -> dict:
     previous, counts, regressions, fades = [None, None], [], [], []
     for index, path in enumerate(images):
         pixels = np.asarray(Image.open(path).convert("RGB"), dtype=np.int16)
-        if pixels.shape != (1080, 1920, 3):
+        if pixels.shape != (height, height*16//9, 3):
             raise ValueError("动画画布尺寸不一致。")
         frame_counts = []
         # 1080p本轮实际布局：下行Ruby约在823px，必须划入下轨，避免误报为上轨倒退。
         for lane, (top, bottom) in enumerate([(610, 805), (805, 1010)]):
+            top,bottom=round(top*scale),round(bottom*scale)
             area = pixels[top:bottom]
             mask = (area[:, :, 1] - area[:, :, 0] > 80) & (area[:, :, 2] - area[:, :, 0] > 60)
             if previous[lane] is not None:
                 lost = int(np.count_nonzero(previous[lane] & ~mask))
-                if lost > 3:
+                if lost > 3*scale*scale:
                     before, after = dict(states.get((index-1, lane), [])), dict(states.get((index, lane), []))
                     changed = set(before) != set(after) or any(after[key] < value - .000001 for key, value in before.items() if key in after)
                     event = {"frame": index, "time_ms": starts[index], "lane": lane, "lost_colored_pixels": lost}

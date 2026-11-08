@@ -30,6 +30,8 @@ void Config::LoadDefault() {
 	ktvWipeEnabled = true;
     characterTimingEnabled = false;
     audioCharacterTimingEnabled = false;
+    miliKaraCharacterTimingEnabled = false;
+    visualWipePostprocessEnabled = false;
 	ktvPreviewEnabled = false;
 
 	WindowBorderSize = 0.0f;
@@ -86,6 +88,8 @@ bool Config::Save() {
 	ASSIGN_TO_TABLE(ktvWipeEnabled);
     ASSIGN_TO_TABLE(characterTimingEnabled);
     ASSIGN_TO_TABLE(audioCharacterTimingEnabled);
+    ASSIGN_TO_TABLE(miliKaraCharacterTimingEnabled);
+    ASSIGN_TO_TABLE(visualWipePostprocessEnabled);
 	ASSIGN_TO_TABLE(ktvPreviewEnabled);
 
 	VEC2_TO_XY(lyricPivotOffset);
@@ -210,6 +214,10 @@ bool Config::Load() {
                     characterTimingEnabled = freelyrics["characterTimingEnabled"].as_boolean();
                 if (freelyrics.find("audioCharacterTimingEnabled") != freelyrics.end())
                     audioCharacterTimingEnabled = freelyrics["audioCharacterTimingEnabled"].as_boolean();
+                if (freelyrics.find("miliKaraCharacterTimingEnabled") != freelyrics.end())
+                    miliKaraCharacterTimingEnabled = freelyrics["miliKaraCharacterTimingEnabled"].as_boolean();
+                if (freelyrics.find("visualWipePostprocessEnabled") != freelyrics.end())
+                    visualWipePostprocessEnabled = freelyrics["visualWipePostprocessEnabled"].as_boolean();
 				if (freelyrics.find("ktvPreviewEnabled") != freelyrics.end())
 					ktvPreviewEnabled = freelyrics["ktvPreviewEnabled"].as_boolean();
 				ktvBeforeFillColor = ImVec4(freelyrics["ktvBeforeFillColorR"].as_floating(), freelyrics["ktvBeforeFillColorG"].as_floating(), freelyrics["ktvBeforeFillColorB"].as_floating(), freelyrics["ktvBeforeFillColorA"].as_floating());

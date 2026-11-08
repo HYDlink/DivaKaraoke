@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Project DefaultTargets="Build" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <ItemGroup Label="ProjectConfigurations"><ProjectConfiguration Include="Release|x64"><Configuration>Release</Configuration><Platform>x64</Platform></ProjectConfiguration></ItemGroup>
+  <PropertyGroup Label="Globals"><ProjectGuid>{264A98DD-4872-4167-8CEE-D8A65D3FD1B3}</ProjectGuid><WindowsTargetPlatformVersion>10.0</WindowsTargetPlatformVersion></PropertyGroup>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.Default.props" />
+  <PropertyGroup Label="Configuration"><ConfigurationType>DynamicLibrary</ConfigurationType><PlatformToolset>v142</PlatformToolset><UseDebugLibraries>false</UseDebugLibraries></PropertyGroup>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.props" />
+  <PropertyGroup><OutDir>$(ProjectDir)..\..\artifacts\obs-filter-build\recorder\</OutDir><IntDir>$(OutDir)obj\</IntDir><TargetName>DivaObsRecorder</TargetName></PropertyGroup>
+  <ItemDefinitionGroup>
+    <ClCompile><AdditionalIncludeDirectories>$(ProjectDir)..;$(ProjectDir)..\..\Dependencies;$(ProjectDir)..\..\Dependencies\toml11;$(ProjectDir)..\..\Dependencies\imgui;$(ProjectDir)..\..\Dependencies\imgui\backends;$(ProjectDir)..\..\Dependencies\detours\include</AdditionalIncludeDirectories><PreprocessorDefinitions>NDEBUG;_WINDOWS;_USRDLL;%(PreprocessorDefinitions)</PreprocessorDefinitions><LanguageStandard>stdcpp17</LanguageStandard><AdditionalOptions>/utf-8 %(AdditionalOptions)</AdditionalOptions><Optimization>MaxSpeed</Optimization><RuntimeLibrary>MultiThreadedDLL</RuntimeLibrary><ExceptionHandling>Sync</ExceptionHandling><DebugInformationFormat>ProgramDatabase</DebugInformationFormat><FunctionLevelLinking>true</FunctionLevelLinking></ClCompile>
+    <Link><SubSystem>Windows</SubSystem><AdditionalOptions>/PDBALTPATH:%_PDB% %(AdditionalOptions)</AdditionalOptions><AdditionalDependencies>$(ProjectDir)..\..\Dependencies\detours\lib\detours.lib;d3d11.lib;dxgi.lib;psapi.lib;%(AdditionalDependencies)</AdditionalDependencies><GenerateDebugInformation>DebugFull</GenerateDebugInformation><OptimizeReferences>true</OptimizeReferences><ProgramDatabaseFile>$(OutDir)DivaObsRecorder.pdb</ProgramDatabaseFile></Link>
+  </ItemDefinitionGroup>
+  <ItemGroup>
+    <ClCompile Include="recorder.cpp" />
+    <ClCompile Include="..\managers\obs_manager.cpp" />
+    <ClCompile Include="..\utils\sigscan.cpp" />
+    <ClCompile Include="..\..\Dependencies\imgui\imgui.cpp" />
+    <ClCompile Include="..\..\Dependencies\imgui\imgui_draw.cpp" />
+    <ClCompile Include="..\..\Dependencies\imgui\imgui_widgets.cpp" />
+    <ClCompile Include="..\..\Dependencies\imgui\imgui_tables.cpp" />
+    <ClCompile Include="..\..\Dependencies\imgui\backends\imgui_impl_dx11.cpp" />
+    <ClCompile Include="..\..\Dependencies\imgui\backends\imgui_impl_win32.cpp" />
+  </ItemGroup>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
+</Project>

@@ -2,7 +2,7 @@
 #include <managers/font_manager.h>
 #include <managers/lyric_manager.h>
 #include <managers/non_vocal_manager.h>
-#include <managers/obs_manager.h>
+#include <recording_bridge.h>
 #include <utils/performance_trace.h>
 #include <imgui/imgui_internal.h>
 #pragma warning( disable : 26495 26812 )
@@ -94,7 +94,7 @@ HOOK(char*, __fastcall, _LoadSongAudio, sigLoadSongAudio(),
 	NonVocalManager_Inst.OnSongAudio(result == nullptr ? reinterpret_cast<void*>(a1) : nullptr,
 		result == nullptr ? audioPath.c_str() : nullptr);
 	// OBS 仅观察已有加载结果，不改变歌曲音频加载或增益。
-	if (result == nullptr) ObsManager_Inst.OnSongAudio(audioPath);
+	if (result == nullptr) NotifyDivaRecorder(3, audioPath.c_str());
 	return result;
 }
 
@@ -102,14 +102,13 @@ HOOK(INT64, __fastcall, _ChangeGameState, sigChangeGameState(), INT64* a, const 
 	// 状态切换可能释放歌曲对象，音频恢复必须在原函数之前完成。
 	NonVocalManager_Inst.OnGameState(state);
 	// 结束信号须在原函数切出 PV 画面前发布，避免遗漏单曲结果画面及额外轮询延迟。
-	const bool obsEnding = ObsPvSession::IsEndState(state);
-	if (obsEnding) ObsManager_Inst.OnGameState(state);
+	NotifyDivaRecorder(1, state);
 	INT64 result = original_ChangeGameState(a, state);
 #ifdef _DEBUG
 	LOG(L"Gamestate changed to : %S", state);
 #endif // DEBUG
 	LyricManager_Inst.UpdateGameState(state);
-	if (!obsEnding) ObsManager_Inst.OnGameState(state);
+	NotifyDivaRecorder(2, state);
 	return result;
 }
 HOOK(void**, __fastcall, _RenderLyricAndTitle, sigRenderLyricAndTitle(),
@@ -145,7 +144,8 @@ HOOK(void*, __fastcall, _GetInputState, sigGetInputState(), int player) {
 	// But since there's no way to capture all keystrokes with this hook, I'll leave this as is.
 	// Turns out dw_gui uses Win32 WndProc to handle K&M input as well...
 	void* result = original_GetInputState(player);
-	if (result && (ImGui::GetIO().WantCaptureKeyboard || ImGui::GetIO().WantCaptureMouse))
+	if (result && (GetDivaRecorderCapture() || (ImGui::GetCurrentContext() &&
+		(ImGui::GetIO().WantCaptureKeyboard || ImGui::GetIO().WantCaptureMouse))))
 	{
 		return original_GetInputState(1);
 		// Since there's no player 2...
@@ -168,7 +168,6 @@ void CleanupRenderTarget()
 	if (g_mainRenderTargetView) { g_mainRenderTargetView->Release(); g_mainRenderTargetView = NULL; }
 }
 
-#define VK_F 0x46
 #define VK_G 0x47
 #define VK_L 0x4C
 #define VK_S 0x53
@@ -176,14 +175,24 @@ void CleanupRenderTarget()
 #define KEY_PRESSED_WITH_CONTROL(K) KEY_PRESSED(K) && GetKeyState(VK_CONTROL)
 extern IMGUI_IMPL_API LRESULT ImGui_ImplWin32_WndProcHandler(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam);
 LRESULT WINAPI WndProc(const HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM lParam) {
+	// 先投递给录制面板再消费，不能按旧捕获位提前返回，否则外层宿主会饿死录制UI。
+	if (RouteDivaRecorderWindowMessage(reinterpret_cast<uintptr_t>(hWnd), uMsg, wParam, lParam)) {
+		// 松键也通知宿主后端，避免在旧面板按下、移到录制区松开后旧上下文永远保持按下。
+		const bool release = uMsg == WM_LBUTTONUP || uMsg == WM_RBUTTONUP || uMsg == WM_MBUTTONUP ||
+			uMsg == WM_XBUTTONUP || uMsg == WM_KEYUP || uMsg == WM_SYSKEYUP;
+		if (release && ImGui::GetCurrentContext()) ImGui_ImplWin32_WndProcHandler(hWnd, uMsg, wParam, lParam);
+		return 1;
+	}
 	if (ImGui_ImplWin32_WndProcHandler(hWnd, uMsg, wParam, lParam))
 		return true;
 	switch (uMsg) {
 	case WM_KEYDOWN:
-		if (KEY_PRESSED_WITH_CONTROL(VK_F))
-			FontManager_Inst.showGUI = !FontManager_Inst.showGUI;
-		if (KEY_PRESSED_WITH_CONTROL(VK_G))
+		if (KEY_PRESSED_WITH_CONTROL(VK_G)) {
+			// 以歌词及工具窗口为统一开关，避免字体初始状态不同导致交替显示。
 			LyricManager_Inst.showGUI = !LyricManager_Inst.showGUI;
+			FontManager_Inst.showGUI = LyricManager_Inst.showGUI;
+			NotifyDivaRecorder(4, nullptr);
+		}
 		if (KEY_PRESSED_WITH_CONTROL(VK_S)) {
 			Config::SaveGlobalConfig();
 			MessageBeep(MB_ICONINFORMATION);
@@ -205,6 +214,10 @@ LRESULT WINAPI WndProc(const HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM lParam)
 		PostQuitMessage(0);
 		return 0;
 	}
+	// 后端返回0只表示消息已入队，不能将它误解为允许游戏继续使用该输入。
+	if (ImGui::GetCurrentContext() &&
+		((uMsg >= WM_MOUSEFIRST && uMsg <= WM_MOUSELAST && ImGui::GetIO().WantCaptureMouse) ||
+		(uMsg >= WM_KEYFIRST && uMsg <= WM_KEYLAST && ImGui::GetIO().WantCaptureKeyboard))) return 1;
 	return CallWindowProc(originalWndProc, hWnd, uMsg, wParam, lParam);
 }
 
@@ -302,7 +315,6 @@ void DrawPvToolsPanel() {
 	ImGui::SetNextWindowBgAlpha(0.9f);
 	if (ImGui::Begin("PV 工具 [Ctrl+G]", nullptr, ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoMove)) {
 		NonVocalManager_Inst.OnImGUI();
-		ObsManager_Inst.OnImGUI();
 	}
 	ImGui::End();
 }
@@ -371,14 +383,12 @@ extern "C"
 		WriteInitializationStage("wait-screen-read");
 		// 工具管理器在地址与 ImGui 就绪后初始化，功能默认关闭。
 		NonVocalManager_Inst.Init();
-		ObsManager_Inst.Init();
 		WriteInitializationStage("pv-tools-init");
 	}
 	void __declspec(dllexport) OnFrame(IDXGISwapChain* m_pSwapChain) {
 		DivaPerformanceScope frameScope("帧总耗时");
 		{ DivaPerformanceScope scope("歌词状态"); LyricManager_Inst.OnFrame(); }
 		{ DivaPerformanceScope scope("音频控制"); NonVocalManager_Inst.OnFrame(); }
-		{ DivaPerformanceScope scope("OBS状态"); ObsManager_Inst.OnFrame(); }
 		{ DivaPerformanceScope scope("字体更新"); FontManager_Inst.OnFrame(); }
 		{ DivaPerformanceScope scope("透明合成资源预热"); PrepareKtvCompositeResources(ImGui::GetIO().DisplaySize); }
 

@@ -1,5 +1,21 @@
 # 当前架构
 
+## 2026-11-04：B内部数字读音
+
+audio_reading_units保留原来源字母/数字消费范围；明确罗马音来源直接复用，裸数字由audio_number_reading生成有限数值/逐位候选。repair_audio_numbers以同波形双裁剪、完整相邻歌词及完整CTC概率比较读法，再调用既有完整正文/Ruby编译和显示约束。compile_row拒绝未验证的默认数字候选。数字只产生内部音节和整体数字组计时，不新增可见Ruby，不改A/MiliKara或运行时Hook。详见AUDIO_NUMBER_TIMING.md。
+
+## 自有A/B局部视觉运动层（2026-10-28）
+
+visual_wipe_postprocess.h在已有显示副本及真实正文/Ruby几何之后缓存弱界局部位置曲线与逆映射；VisualWipeTime给正文和Ruby同一虚拟时钟，既有渲染及歌手颜色坐标保持。局部解析导数/偏移检查、重要锚预算和证据拒绝决定采用；未选择或关闭visualWipePostprocessEnabled直接使用原时间。帧内二分/多项式，不运行模型或服务。用户明确本轮脱离MiliKara，v5直接跳过，所有人工和上游项目保持；旧A/B/v5加载器不改。实际字体/分辨率变化重建行几何及曲线，无逐帧历史状态。
+
+## 原版 MiliKara 独立桥接与v5旁路（2026-10-27）
+
+scripts/milikara_bridge.py通过公开本机HTTP接口导入prepared、音轨和行锚，保存源SHA、原行索引/LYRIC ID、上游行/segment/unit ID、UTF-16/Python边界及消费映射；启动隔离的原版完整网页，不直接写运行中的project.json。默认首次自动对齐，已有项目/人工结果保留；项目、环境、日志、缓存和完整快照均位于artifacts/milikara，旧模型只读复用。
+
+export_milikara.py从完整alignment/project转换v5，单位变化或来源不明拒绝盲写。ctc/manual/held/tail/mixed分别进STEP/RUBY，CharacterTimingStep与CharacterRubyTiming保留evidence；原始/最终时刻和人工历史留完整审计。miliKaraCharacterTimingEnabled选择.timing.milikara.tsv，优先于原A/B且未解回退；关闭恢复原选择。复用既有显示副本消除显示交叠，原时间不修改。DLL不运行Python或模型，Hook和游戏时钟保持。
+
+sync_milikara.py串行回收、统一构建、生产正反例、独立DLL装载、备份部署与SHA/CRC，summarize_milikara.py从本轮实际缓存重生固定覆盖表。网页ASS/libass和游戏DX11各自验证，不保证像素一致。首批范围与限制见MILIKARA_RUNBOOK.md。
+
 ## 独立B显示副本与离线动画审计（2026-10-26）
 
 原characterTiming保留声学证据，新displayTiming只承载显示顺序/速度。加载成功后BuildCharacterDisplayTiming对全部B行建立副本；交叠以SRT换行点分界，共享正文/Ruby时间节点做带最短扫描时长的单调投影，容量不足显式连续整句，合格行保持。渲染、注音和几何使用DisplayedCharacterTiming，关闭实验或切A清空副本；无逐帧历史依赖。生产回归可--display-audit输出逐行及逐段实际时间并扫描全行60Hz+边界±1ms；离屏回放--animation输出压缩真实连续PNG，verify_character_animation编码/解码并逐帧核像素。
@@ -209,3 +225,27 @@ export_lyrics新增显式timing-pv-id与rebuild-timing-only，manifest v4可选�
 ### 全库验收版结构：06:00续研已完成
 
 learn_mouth_profiles从已有成功缓存学习跨PV候选，逐曲指纹与分曲复核写入cache/mouth-profiles.json，生成器按同目录配置使用映射。全库显式timing-all与allow-group-proxy生成候选，非元音/重复元音用保留全部路径的动态规划合组；v2旁路增加display_end_proxy，只表示显示行尾完成，加载器兼容v1。设置面板新增上下轨实际句号及推进模式。全库生产加载、统一构建与备份部署现已通过；summarize_character_timing输出逐曲覆盖报告，部署工具同步学习配置与缓存，保留用户设置并可单独启用逐字试用。声学误差及新增实机效果仍待验收。
+
+## 2026-10-28：方案B音频时钟与显示异常保护
+
+方案B离线准备复用已有DSC命令读取器的唯一MUSIC_PLAY，将SRT的PV时钟转换到音频采样窗，再将模型帧转换回PV时钟；双时钟和来源SHA保留。整曲上下文只在完整token消费、稳定性及原行窗门槛通过时替代敏感逐句候选。生产正文几何把句内闭合标点并入前跨度，避免无声装饰瞬移；显示窗截断的原长运动有容量时保留160ms，无容量严格恢复旧约束。新增规则不作用于MiliKara，原始声学数据不因视觉修整改写。详见TIMING_PATTERN_REPAIR.md。
+
+## 2026-10-29：离线轮次与逐词证据
+
+分轨有效性新增逐行而非仅整曲审计。贪心CTC独立检验已知文本重复次数，首词半全局匹配排除前置语气声；采用完整第一轮，所有轮次原token留档，运行时仍用既有v4合同。另一条整曲证据只按完整词、双留边稳定、行窗及融合单调性选择，拒绝无完整支持行则明确整句回退。没有循环渲染及运行时新Hook。详见REPEATED_AUDIO_OCCURRENCES.md。
+
+## OBS 独立模块与成绩筛选（2026-11-08）
+
+正式身份恢复：主产品为DivaKaraoke/DivaKaraoke.dll；OBS优先按此模块名取得公开接口，旧MMFreeLyrics.dll仅为兼容后备。工程文件名暂保留历史路径，构建TargetName和默认隔离输出已改为正式名称；当前统一部署禁止重新创建旧目录。迁移同步处理加载器、管理器加载列表及字体绝对路径，用户歌词/字体不重建。OBS运行目录不附PDB，符号独立留在构建/备份，避免把开发文件计作Mod运行体积。
+
+加载录制版本：include_loading共用设置默认false。会话区分loadingHold/awaitingFirstSong/playbackStarted，首次加载事件、后处理准备和第一次歌曲绑定保持同attempt；重试歌曲重载可直接建新attempt，不依赖再出现加载页面。等待实际时钟归零/递增才确认播放，避免旧时钟。v5为29字段，在v4后追加playbackStarted；Helper保留v1–v4输入兼容，PV也纳入账本/唯一临时名，播放后更新最终标题/Vocal并安全定名。既有状态/音频观察链复用，无新增游戏Hook。细节见OBS_RECORDING_START_PLAN.md。
+
+输入路由修正：宿主WndProc必须先通过版本化消息回调投递给独立上下文，再决定消费；禁止按旧帧捕获位提前返回。联装时RecorderWindow只串联，宿主统一投递一次，适应两种WndProc安装顺序。鼠标/键盘松键也通知宿主后端，防止跨面板拖动后留下按下状态；GetInputState仅负责隔离游戏轮询。已补两种链顺序的组合回归和连续两次点击后落盘，修正上一版只测独立处理的覆盖盲点。首次默认左上角，保存位置恢复，另有复位按钮；此前首次右侧避让策略已撤销。
+
+最新交互/命名候选（未部署）：仍使用本仓库ImGui1.88，两个DLL各有上下文。鼠标消息按窗口/弹出菜单命中及拖拽归属消费，并发布原子捕获位给宿主既有GetInputState；独立模式复用同签名输入隔离，不靠Win32后端返回值判断是否阻止游戏。宿主另提供只读工具窗矩形供首次布局避让；独立obs-window.ini手动宽路径原子保存，已有位置恢复。设置修改立即原子保存obs-tools.toml。
+
+v4快照28字段：沿用v3前26字段，追加命名模式（0独立PV、1联动PV、2游戏）与终止原因（0未知、1离曲、2重试）。全部帧变化走有序队列及v4ok序号确认；Helper仍读旧v1/v2/v3。游戏先用唯一临时名，OBS返回outputPath并封装确认后，账本先写目标意图，再Windows无覆盖移动到实际结果名；策略控制保留，不决定结果后缀。异常不套删除选项。
+
+DivaObsRecorder.dll独占录制控制；MMFreeLyrics.dll通过版本化POD快照与单订阅者事件提供曲目、模式、时钟、实际伴奏状态和既有生命周期。无宿主时仅对精确游戏构建启用最小观察层。两个模块各有ImGui上下文，Ctrl+G联装时由宿主分发。
+
+游戏录像按attempt_id开局冻结策略/弃片方式，GameResultTask之后只读冻结成绩；Retry先排旧局终态。后台有界FIFO与26字段v3序号确认；Helper账本记录成功启动归属及OBS outputPath，封装完成校验后保留、隔离或明确选择永久删除，异常只待检查。PV旧生命周期与v1/v2助手兼容保留。详细验证边界见OBS_ACTIVE_HANDOFF.md。

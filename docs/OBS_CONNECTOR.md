@@ -1,5 +1,17 @@
 # OBS 连接器
 
+2026-11-08加载画面选项已部署：共用“录制加载画面”位于两模式勾选前，默认关闭/自动保存；复用加载及歌曲重载事件，初次音频不切片，无加载页面重试照常建新attempt。v5/29字段增加播放确认，PV也用临时名等待正确标题/实际伴奏后安全定名。C++/Python15组/双链UI与部署SHA通过；备份obs-recorder-20261108-110654，游戏首帧及成片待验收。当前入口OBS_RECORDING_START_PLAN.md和OBS_ACTIVE_HANDOFF.md。
+
+2026-11-08输入链热修已部署：修正宿主WndProc在录制模块外层时先吞消息的问题。联装由宿主显式调用录制输入回调并决定消费，RecorderWindow仅串联，保证投递一次；独立模式仍自己处理。新增两种链顺序、连续两次点击落盘回归。首次默认左上，已有布局保留，可点“移到左上角”复位。备份obs-recorder-20261108-103639；51份SHA与2140份保护数据独立核验通过，实机待验收。详情OBS_ACTIVE_HANDOFF.md。
+
+2026-11-08最新候选（尚未部署）：修复独立上下文输入穿透与默认位置，自动保存设置/窗口位置；游戏按实际结果命名，独立PV无Vocal后缀，联动PV才使用Vocal状态。重名核对：助手扫描目录与OBS自身FindBestFilename都可添加(2)，新结果名仅在目标已存在时编号。详情OBS_ACTIVE_HANDOFF.md和OBS_RECORDER_README.md；用户要求先不部署。
+
+2026-11-08修正：独立模块部署还必须注册游戏根config.toml的显式priority列表。用户实机缺失面板已定位为漏注册，脚本已修正并重新部署；当前等待重新启动游戏验证。最新证据见OBS_ACTIVE_HANDOFF.md。
+
+## 独立模块与打歌录制（2026-11-08）
+
+已实现独立DivaObsRecorder.dll、版本化只读桥接及按attempt_id成绩筛选。中文界面两个自动录制勾选，游戏模式显示保留条件与弃片处理下拉；默认隔离弃片，可选永久删除。合格成绩保留至离曲，不合格结算立即停录；异常不自动删除。当前部署和验证状态以[短交接](OBS_ACTIVE_HANDOFF.md)为准，使用见[独立版说明](OBS_RECORDER_README.md)，设计见[实施计划](OBS_RESULT_FILTER_IMPLEMENTATION.md)。下方为旧版开发历史，旧助手入口将转发到mods/DivaObsRecorder/tools/start_obs_helper.cmd。
+
 ## 单曲播完仍录制：修复与验收（2026-10-18）
 
 现场PV805《ロストワンの号哭》在218.339秒进入GameResultTask，播放时间冻结，但isPlaying仍为1。旧版本未把该状态视为结束，所以OBS继续录下结束画面，返回PVsel才停止；播放列表因存在切歌事件而绕开问题。不能只按isPlaying或时钟停顿判断自然结束，否则中途暂停也会被错误切文件。
@@ -151,3 +163,7 @@ python tools/obs_helper.py
 ## 播放列表歌词串曲配套修复（2026-10-11）
 
 OBS 已识别连续切歌，但旧歌词层依赖 PVsel 清理，因此下一首可能仍渲染前曲。歌词管理器现改为每次 PV POST PROCESS TASK 重载 SRT/Ruby，并通过 loadedPvid 和加载状态清理防止串曲。OBS 文件命名、开始/停止时机和 Helper 保持原行为。生产歌词管理器的连续两首、循环、暂停及缺失文件回归通过，修复 DLL 已直接部署并核验哈希；真实游戏两首切歌与振假名仍待用户验收。详情见 STATUS.md 与 ARCHITECTURE.md 的播放列表歌词条目。提前 200 ms 收尾方案尚未实现。
+
+## 下一实验：自然FAIL后的退出与重播（2026-11-07）
+
+用户指定新对话实际采集自然FAIL→成绩→Enter菜单→重试/结束游玩。请从[监听实验交接](OBS_COMMAND_LISTENER_HANDOFF.md)执行，工具链不需重装；本轮未开始监听或改正式行为。

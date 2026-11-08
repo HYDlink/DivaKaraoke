@@ -1,5 +1,11 @@
 # 字级时间旁路v1/v2/v3
 
+## v5：原版MiliKara独立候选（2026-10-27）
+
+META版本5，其余列数、UTF-16索引、SHA绑定、完整性及1000ms缓冲与v4一致；STEP/RUBY只接受milikara_ctc、milikara_manual、milikara_held、milikara_tail、milikara_mixed五种来源。生产结构逐条保存evidence，不将人工/长音后处理冒充audio_ctc。mixed代表合组跨度含不同来源，完整单元审计保留各自来源。v4不接受v5标签，v5也不接受audio_ctc或口型标签。
+
+独立文件名.timing.milikara.tsv，由miliKaraCharacterTimingEnabled优先选择；关闭恢复原A/B，缺失/损坏/未解行回退。固定模型和decoder/4结果才可自动转换，未知外部导入需独立核查。完整alignment/project、模型原始时刻、人工覆盖与候选历史保存在桥接快照，TSV不承担完整项目备份。正文/Ruby分组变化拒绝盲写，时间分辨率不代表声学精度。
+
 2026-10-25。对应生产读取器`Source/managers/character_timing.h`和编译器`scripts/character_timing_format.py`。读取器兼容v1/v2/v3。无提前首字的文件仍输出v2；需要提前首字时输出v3。v1只接受mouth_proxy；v2另接受display_end_proxy，代表末段按SRT显示窗口完成；v3再接受mouth_lead_proxy，保留先于换行的持续首口型。它们均不是声学精度测量。
 
 ## 基本合同

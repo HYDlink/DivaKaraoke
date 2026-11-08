@@ -30,7 +30,7 @@
     <VCProjectVersion>16.0</VCProjectVersion>
     <Keyword>Win32Proj</Keyword>
     <ProjectGuid>{76724552-66b3-434d-b7c4-aba3c6fc5e6f}</ProjectGuid>
-    <RootNamespace>MMFreeLyrics</RootNamespace>
+    <RootNamespace>DivaKaraoke</RootNamespace>
     <WindowsTargetPlatformVersion>10.0</WindowsTargetPlatformVersion>
   </PropertyGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.Default.props" />
@@ -75,6 +75,9 @@
     <CharacterSet>Unicode</CharacterSet>
   </PropertyGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.props" />
+  <PropertyGroup>
+    <TargetName>DivaKaraoke</TargetName>
+  </PropertyGroup>
   <ImportGroup Label="ExtensionSettings" />
   <ImportGroup Label="Shared">
   </ImportGroup>
@@ -110,21 +113,21 @@
     <LinkIncremental>true</LinkIncremental>
     <IncludePath>.\;..\Dependencies\;..\Dependencies\subparser\;..\Dependencies\toml11\;..\Dependencies\imgui\;..\Dependencies\imgui\backends;..\Dependencies\detours\include;$(IncludePath)</IncludePath>
     <LibraryPath>..\Dependencies;..\Dependencies\detours\lib\;$(LibraryPath)</LibraryPath>
-    <OutDir>C:\Program Files (x86)\Steam\steamapps\common\Hatsune Miku Project DIVA Mega Mix Plus\mods\MMFreeLyrics\</OutDir>
+    <OutDir>$(ProjectDir)..\artifacts\build\$(Platform)\$(Configuration)\</OutDir>
     <PostBuildEventUseInBuild>false</PostBuildEventUseInBuild>
   </PropertyGroup>
   <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Release|x64'">
     <LinkIncremental>false</LinkIncremental>
     <IncludePath>.\;..\Dependencies\;..\Dependencies\subparser\;..\Dependencies\toml11\;..\Dependencies\imgui\;..\Dependencies\imgui\backends;..\Dependencies\detours\include;$(IncludePath)</IncludePath>
     <LibraryPath>..\Dependencies;..\Dependencies\detours\lib\;$(LibraryPath)</LibraryPath>
-    <OutDir>C:\Program Files (x86)\Steam\steamapps\common\Hatsune Miku Project DIVA Mega Mix Plus\mods\MMFreeLyrics\</OutDir>
+    <OutDir>$(ProjectDir)..\artifacts\build\$(Platform)\$(Configuration)\</OutDir>
     <GenerateManifest>false</GenerateManifest>
   </PropertyGroup>
   <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Build Mod Archive|x64'">
     <LinkIncremental>false</LinkIncremental>
     <IncludePath>.\;..\Dependencies\;..\Dependencies\subparser\;..\Dependencies\toml11\;..\Dependencies\imgui\;..\Dependencies\imgui\backends;..\Dependencies\detours\include;$(IncludePath)</IncludePath>
     <LibraryPath>..\Dependencies;..\Dependencies\detours\lib\;$(LibraryPath)</LibraryPath>
-    <OutDir>C:\Program Files (x86)\Steam\steamapps\common\Hatsune Miku Project DIVA Mega Mix Plus\mods\MMFreeLyrics\</OutDir>
+    <OutDir>$(ProjectDir)..\artifacts\build\$(Platform)\$(Configuration)\</OutDir>
     <GenerateManifest>false</GenerateManifest>
   </PropertyGroup>
   <PropertyGroup Label="Vcpkg" Condition="'$(Configuration)|$(Platform)'=='Build Mod Archive|x64'">
@@ -256,7 +259,7 @@ del "$(OutputPath)*.lib"</Command>
       <LinkTimeCodeGeneration>UseLinkTimeCodeGeneration</LinkTimeCodeGeneration>
     </Link>
     <PostBuildEvent>
-      <Command>7z a "$(SolutionDir)..\MMFreeLyrics.zip" "$(OutputPath)*.dll" "$(SolutionDir)..\config.toml" "$(SolutionDir)..\README.md" "$(SolutionDir)..\THIRD_PARTY_NOTICES.md"</Command>
+      <Command>7z a "$(SolutionDir)..\DivaKaraoke.zip" "$(OutputPath)*.dll" "$(SolutionDir)..\config.toml" "$(SolutionDir)..\README.md" "$(SolutionDir)..\THIRD_PARTY_NOTICES.md"</Command>
     </PostBuildEvent>
   </ItemDefinitionGroup>
   <ItemGroup>
@@ -328,7 +331,7 @@ del "$(OutputPath)*.lib"</Command>
       <PrecompiledHeader Condition="'$(Configuration)|$(Platform)'=='Build Mod Archive|x64'">NotUsing</PrecompiledHeader>
     </ClCompile>
     <ClCompile Include="managers\non_vocal_manager.cpp" />
-    <ClCompile Include="managers\obs_manager.cpp" />
+    <ClCompile Include="recording_bridge.cpp" />
     <ClCompile Include="mod.cpp">
       <PrecompiledHeader Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">NotUsing</PrecompiledHeader>
       <PrecompiledHeader Condition="'$(Configuration)|$(Platform)'=='Build Mod Archive|x64'">NotUsing</PrecompiledHeader>

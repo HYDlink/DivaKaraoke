@@ -1,0 +1,5 @@
+name = "DIVA 自动录制"
+author = "DivaKaraOkeLyrics contributors"
+description = "独立OBS录制；支持PV、播放列表、打歌成绩筛选及卡拉OK伴奏联动。Ctrl+G打开设置。"
+enabled = true
+dll = ["DivaObsRecorder.dll"]

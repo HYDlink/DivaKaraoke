@@ -42,7 +42,7 @@ inline std::vector<long> ProjectCharacterDisplayNodes(const std::vector<long>& t
 template<class Line>
 inline void BuildCharacterDisplayTiming(std::vector<Line>& lines) {
     bool audio = false;
-    for (auto& line : lines) { line.displayTiming = {}; audio |= line.characterTiming.audioCtc; }
+    for (auto& line : lines) { line.displayTiming = {}; audio |= line.characterTiming.audioCtc || line.characterTiming.miliKara; }
     if (!audio) return;
     std::vector<long> starts, ends;
     for (auto& line : lines) {
@@ -72,18 +72,26 @@ inline void BuildCharacterDisplayTiming(std::vector<Line>& lines) {
         }
         display.adjusted = lower[row] != starts[row] || upper[row] != ends[row];
         if (!display.timing.timed) continue;
-        struct Motion { long begin, end, minimum; };
+        struct Motion { long begin, end, minimum, baselineMinimum; };
         std::vector<Motion> motions;
         for (const auto& span : display.timing.spans) for (const auto& step : span.steps) {
-            const long minimum = (std::max)(1L, (long)std::ceil(80.0 * span.length * (step.to - step.from) / step.denominator));
+            long minimum = (std::max)(1L, (long)std::ceil(80.0 * span.length * (step.to - step.from) / step.denominator));
+            const long baselineMinimum = minimum;
+            // 原本持续较久的起音/收音若被换行窗截断，不能压成仅80毫秒的一闪。
+            // 只保护被截断的长运动，不放慢原始短促音；无容量仍走明确整句回退。
+            if (!display.timing.miliKara && step.endMs - step.startMs >= 240 && (step.startMs < lower[row] || step.endMs > upper[row]))
+                minimum = (std::max)(minimum, 160L);
             display.shortBody += step.endMs - step.startMs < minimum;
-            motions.push_back({step.startMs, step.endMs, minimum});
+            motions.push_back({step.startMs, step.endMs, minimum, baselineMinimum});
         }
         for (const auto& ruby : display.timing.rubies) {
             // 注音也要可见；UTF-16簇长度仅为显示速度约束，不推断新发音。
-            const long minimum = (long)(80 * ruby.length);
+            long minimum = (long)(80 * ruby.length);
+            const long baselineMinimum = minimum;
+            if (!display.timing.miliKara && ruby.endMs - ruby.startMs >= 240 && (ruby.startMs < lower[row] || ruby.endMs > upper[row]))
+                minimum = (std::max)(minimum, 160L);
             display.shortRuby += ruby.endMs - ruby.startMs < minimum;
-            motions.push_back({ruby.startMs, ruby.endMs, minimum});
+            motions.push_back({ruby.startMs, ruby.endMs, minimum, baselineMinimum});
         }
         if (!display.adjusted && !display.shortBody && !display.shortRuby && !display.capacityLimited) continue;
         display.adjusted = true;
@@ -98,6 +106,16 @@ inline void BuildCharacterDisplayTiming(std::vector<Line>& lines) {
         for (size_t i = 0; i < times.size(); ++i) {
             if (i) offsets[i] = offsets[i - 1];
             for (const auto& edge : incoming[i]) offsets[i] = (std::max)(offsets[i], offsets[edge.first] + edge.second);
+        }
+        // 新增长音防压缩保护若没有容量，按原80毫秒规则重算；不能因本轮修整额外丢失逐字行。
+        if (offsets.back() > upper[row] - lower[row]) {
+            for (auto& edges : incoming) edges.clear();
+            for (const auto& motion : motions) incoming[index[motion.end]].push_back({index[motion.begin], motion.baselineMinimum});
+            std::fill(offsets.begin(), offsets.end(), 0);
+            for (size_t i = 0; i < times.size(); ++i) {
+                if (i) offsets[i] = offsets[i - 1];
+                for (const auto& edge : incoming[i]) offsets[i] = (std::max)(offsets[i], offsets[edge.first] + edge.second);
+            }
         }
         if (offsets.back() > upper[row] - lower[row]) {
             // 可用显示窗不足时明确降为连续整句显示，不能伪称满足逐字最短时长。

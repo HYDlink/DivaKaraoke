@@ -1,5 +1,5 @@
 author = "mos9527"
-name = "MegaMix+ FreeType Lyrics Renderer"
+name = "DivaKaraoke"
 enabled = true
 date = "30.07.2022"
 description = """
@@ -17,5 +17,5 @@ mos9527,2022\
 """
 version = "0.1.4b"
 dll = [
-"MMFreeLyrics.dll",
+"DivaKaraoke.dll",
 ]

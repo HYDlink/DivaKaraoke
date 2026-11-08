@@ -1,4 +1,192 @@
+2026-11-08 重试精确切分已部署（备份obs-recorder-20261108-140427，50份SHA一致）：面板新增“重试切分：快速/精确（离开曲目后精修）”与“不录制时在游戏内显示精修进度”（默认开）；v6协议30字段末尾带精修开关，回复带剩余段数。精修只在无录制时逐段进行，新一首开录时NtSuspendProcess挂起ffmpeg、停录后原地继续；按源格式选nvenc/qsv/amf/软件编码，NVENC p4 qp20。实测真实重试录像109秒精修13.1秒（8.3倍实时），PSNR 45.6dB、SSIM 0.992，文件为原片88%。真实OBS端到端：精修中挂起2秒后继续，裁掉0.70秒与预期一致，视频0/音频0.005秒起同步。修正：-ss在输入前时直接拷贝的音频不随视频裁掉（视频0.68s起），改为输入之后；核对收紧为时长误差0.15秒且音视频起点在0.05秒内。Python 15项/23组（含真实ffmpeg精修带音轨）、C++回归、DLL构建通过。面板与左下角提示的游戏内显示 IN-GAME VERIFICATION REQUIRED；需用户桌面双击启动器。
+2026-11-08 重试续录已部署（备份obs-recorder-20261108-133354，50份SHA一致）：停后立开实测OBS自身约350ms空档（停止约270ms、开始约94ms，助手请求可忽略），重试新局开头必丢。OBS 33手动分割在下一关键帧才切（4.78s请求、8.38s切开）且中途改模板不生效，放弃。改为：仅同曲重试时，有ffmpeg则不停录，记GetRecordStatus.outputDuration为切点，新局接上同一录像；离开/换歌/5秒无新局才停录一次，后台ffmpeg无损切分（实测275MB 1.6秒），新局从切点前0.3秒前的关键帧起、上一局延到切点后0.3秒，逐局按结果命名归档；手动停止按头局临时名照样切；无ffmpeg退回停后立开。游戏侧取消结算不合格提前停录（离开时停、重试时续录）。等待轮询50→10ms并记录切换耗时。验证：Python 15项/21组（含续录、超时、续录中手动停）、C++回归、DLL构建；真实OBS+ffmpeg端到端开录/停录各1次、续录0ms、两段命名正确无残留。教程加ffmpeg可选与OBS关键帧间隔1秒。游戏内实测 IN-GAME VERIFICATION REQUIRED；需用户桌面双击启动器。
+2026-11-08 临时名唯一性（已部署，备份obs-recorder-20261108-130809，50份SHA一致；账本两条旧review已标discarded，备份obs-attempts.before-fix.json，无可误配的未收尾记录；上一版13:03–13:07实测重试归[重试]、通关[STANDARD]、无释放归属记录）：用户质疑「曲名 [录制中]」是否唯一。核实有漏洞：只在开录时对磁盘查重，账本中未收尾旧局（如PV6303、PV7723两条review记录）记的同名临时名在文件移走后会被新局重用，按名收尾可能匹配到旧局。改为「曲名 [录制中-8位随机十六进制]」，并避开磁盘已有与账本未收尾记录用过的名字；新增同曲两局临时名不同的回归，Python 15项/18组通过。待游戏退出：部署、停旧助手，并把两条已人工归档的review记录在账本标为discarded（脚本artifacts/obs-policy-all/fix_ledger.py，先备份）。
+2026-11-08 录制归属系统性修复（已部署，备份obs-recorder-20261108-125526）：12:27与12:44两次卡「录制中」同属一类——助手靠轮询outputActive与停止事件计数推断归属，在OBS异步启动/停止过渡期必然误判（12:44为StartRecord后约150ms查询仍未录，OBS日志证实），误判后录像无主、不停不改名。修复三层：①开始后确认OBS真正在录才建立归属基线，停止后等已停止事件被消费；②已停止事件携带的outputPath与某局唯一临时名一致时，无论谁停止都按该局已知结果收尾，失去归属后继续记录本局进展；③FakeObs模拟异步启动/迟到事件/人工停止。验证：Python 15项/17组；新测试在旧助手上复现失败、新助手通过；真实OBS停后立开+即时心跳，旧助手复现丢归属并遗留在录、新助手两轮10组通过；真实OBS人工停止按名收尾为[待检查]通过。两份卡住录像已按真实结果移入OBS弃片（私の時間 [NOT CLEAR]、恋はきっと急上昇☆…[退出]）；本轮测试短片移至artifacts/obs-policy-all/real-obs-clips。游戏由代理按用户授权关闭（跨会话只能强制结束）。旧助手已停止，需用户在桌面双击启动器。游戏内实测仍 IN-GAME VERIFICATION REQUIRED。
+2026-11-08 卡在录制中修复（已部署，备份obs-recorder-20261108-123800，50份SHA一致；助手需用户在桌面重开，游戏内重试后自动停录与NOT CLEAR命名 IN-GAME VERIFICATION REQUIRED）：私の時間 重试后立刻开新局，上一局OBS已停止事件晚于状态查询到达，被记作人工停止，助手开局即释放归属，结算时不停录、不改名（用户手动停）。修复：停录后等本次已停止事件被消费再开下一局；释放归属时写原因到obs-recordings.log。新增迟到事件回归，旧助手复现失败、新助手通过。通关判定：结算读回评级2、达成率6698、通关线7000，确认评级字段只是档位；改为达成率≥通关线才算通关，未到线记NOT CLEAR（后缀[NOT CLEAR]）。Python 16组/14项、C++会话回归、录制DLL构建通过。
+2026-11-08 实机问题（已部署，备份obs-recorder-20261108-122606，50份SHA一致；助手需用户在桌面重开）：Love Trial EXTREME实际NOT CLEAR（用户称未到70%），+0x140读回评级2（STANDARD），在通关条件下被保留并标[正常结束]。曲名与录制中占位名本局实测正常。结算后stage槽被清零，无法事后核对。改动：后缀改为大写实际评级CHEAP/STANDARD/GREAT/EXCELLENT/PERFECT/FAILED、0-FINE；同时读+0x1A8达成率与+0x4C通关线，到线与否与评级≥2矛盾时成绩判无效进待检查；每局写「结算读回」日志。Python 16组/13项、C++会话回归、录制DLL构建通过。评级字段语义仍待下一局对照结果画面核实。
+2026-11-08 事故：部署后在SSH里用WMI重启助手，助手落在会话0，游戏（会话1）连不上并显示助手未运行，用户双击启动器又因管道名被占报错。已结束会话0助手。规则：SSH里只能停止助手，不得启动；部署后由用户在桌面双击start_obs_helper.cmd；SSH里的管道探测在会话0，不能证明游戏可连通。
+2026-11-08 保留条件改名并新增全部保留，已部署：下拉按从宽到严为 全部保留（含失败/退出/重试）、打完整首（含未通关）、通关、FC、零FINE，下方随选项显示保留/丢弃说明，全部保留时隐藏弃片方式。配置沿用旧编号（0打完整首…3F0），新增4=全部保留，旧配置含义不变；C++评估/会话、Helper合同与筛选同步。Python 16组/13项、C++会话回归（含全部保留FAILED/退出）、录制DLL构建通过；50份SHA一致、2140份用户数据保持，备份obs-recorder-20261108-120123，新助手36540管道就绪。教程/使用说明/视频提纲已同步。面板显示与全部保留实际成片 IN-GAME VERIFICATION REQUIRED。
+2026-11-08 OBS命名修复与玩家教程已部署：独立模式曲名为空的根因是录制DLL等待画面签名只取前50字节，当前exe命中15处取错构造器；改用卡拉OK同一完整签名（仅1处）。游戏占位名改为「曲名 [录制中]」不再带uuid。新增玩家教程docs/OBS_RECORDER_SETUP.md（安装为安装与配置教程.md）与视频分镜OBS_RECORDER_VIDEO_OUTLINE.md；部署脚本不再给卡拉OK装转发启动器，并将卡拉OK目录拆分前OBS残留（助手/连接配置/obs_runtime/日志，66份）校验备份后移出；脚本加BOM可用powershell 5运行。Python 15组/13项回归、录制DLL构建通过，50份SHA一致、2140份用户数据保持，备份obs-recorder-20261108-113526与-114201，新助手40804管道就绪。独立模式曲名、录制中占位名 IN-GAME VERIFICATION REQUIRED。
+
+2026-11-08 名称与体积修复已完成：正式名称经发布资料核实为DivaKaraoke，安装目录/DLL/管理器与加载器列表/字体路径已迁移。4486份文件独立核验；新名双DLL及双输入链回归通过。OBS 8.28MiB中6.77MiB为PDB，已备份移出运行目录，现为1.51MiB，DLL本身0.66MiB。统一部署50份SHA通过、2140份配置/歌词/字体/布局保持。完整迁移备份karaoke-rename-20261108-112051，部署备份obs-recorder-20261108-112257；凭据artifacts/karaoke-name-restore/independent-verification.json。管理器已恢复打开；当前游戏未启动，改名后的游戏运行仍待验收。旧安装路径只属历史，不得重新创建MMFreeLyrics主模块。
+2026-11-08 OBS：已完成独立DLL、卡拉OK桥接、四策略与可选弃片删除，并备份/部署。13项旧Helper、9组新筛选、C++会话、歌词回归、双DLL/DX11面板通过；51份安装SHA一致、2136份用户数据保持、公开包44份核验通过。新版助手已启动并确认管道可连通，自动录制默认关闭。游戏内原生成绩/独立及联装/成片仍 IN-GAME VERIFICATION REQUIRED。续接：[OBS 开发短交接](OBS_ACTIVE_HANDOFF.md)。
+
 # 当前状态
+
+2026-11-08 加载画面录制已部署：用户澄清不是菜单，新增共用勾选位于PV/游戏之前，默认关闭/自动保存；加载至播放同录像，重试没加载页也正常建新录像，播放后再定真实曲名/Vocal。v5为29字段，C++加载/无加载重试、Python15组、双链UI新勾选落盘通过。51份SHA一致、2140份数据保持、44份公开包核验；备份obs-recorder-20261108-110654，新助手1536，安装后v5确认通过。当前OBS未开，真实加载首尾与成片待验收；入口OBS_ACTIVE_HANDOFF.md。
+
+2026-11-08 新需求调查：共用开始录制时机，菜单前录入或正式播放再录。现有准备/时钟边界可核对，但实际菜单入口尚未证实，早期PV_STAGE存在旧标题。已发界面澄清，方案OBS_RECORDING_START_PLAN.md；新功能未实现/未部署，不能把准备状态直接当菜单。当前安装仍为输入路由热修版。
+
+2026-11-08 输入热修已部署：用户报告点OBS后无响应，修正宿主先吞消息导致录制面板收不到输入的问题，改为宿主统一回调投递后消费，双WndProc顺序及连续两次点击/自动保存组合回归通过。首次默认左上，新增复位按钮。备份obs-recorder-20261108-103639；51份SHA一致、2140份用户数据保持、44份公开包核验通过。游戏实际效果待验收；证据obs-input-routing/validation.json，入口OBS_ACTIVE_HANDOFF.md。
+
+2026-11-08 最新部署：用户确认游戏关闭并要求直接部署，交互防穿透/自动保存/窗口记忆/结果命名版已完成备份与安装。51份SHA一致、2139份用户数据保持，公开包44份核验通过，加载注册保持；新版助手已启动，安装后v4禁用快照确认通过。备份obs-recorder-20261108-102142，凭据obs-filter-delivery/deployment-independent-verification.json。实际游戏效果待验收，前面的候选不部署约束已由最新指令撤销。
+
+2026-11-08 最新OBS候选（不部署）：用户实机已确认独立面板能出现，但发现点击穿透/窗口重叠且不保存。输入修复、独立布局自动记忆、所有录制设置自动保存、游戏结果后缀及独立PV无后缀已实现。v4为28字段，兼容旧v1/v2/v3助手输入；13项旧Helper、12组新筛选/命名/真实管道、C++会话、真实DX11消息与开关落盘回归通过。当前游戏文件仍是前一部署版，不关闭游戏、不替换文件。详情OBS_ACTIVE_HANDOFF.md。
+
+2026-11-08 OBS加载修复：用户实机发现独立面板缺失，进程确认未加载DivaObsRecorder.dll。已补游戏根priority注册并修正部署脚本；退出后重新部署，51份SHA一致、2139份用户数据保持，其它加载配置保持。备份obs-recorder-20261108-002317。需重启游戏验证Ctrl+G；上轮离屏UI验证不代表实际游戏加载通过。详见OBS_ACTIVE_HANDOFF.md。
+
+## 2026-11-07：Codex 审批通知误报修正
+
+用户确认自动审批也触发人工审批通知。PermissionRequest 在审批决策前触发，不能证明出现人工审批；通知脚本现直接忽略该事件，保留完成通知和原有审批流程。当前人工审批通知暂停，尚无经验证的可靠替代事件；一键测试仅测试完成通知。
+
+## 2026-11-07：独立录制与成绩筛选实施中
+
+用户授权完整实施，含独立DLL和卡拉OK联动；中文界面严格为“PV／播放列表自动录制”“游戏自动录制”两个勾选，仅游戏开启时显示录像保留条件下拉。实施计划与断点写OBS_RESULT_FILTER_IMPLEMENTATION.md；先研究、按attempt冻结成绩、安全归档，再做独立模块和部署。PERFECT/F0以隔离样本测试，不要求用户实打，不伪造正式成绩。
+
+P0研究完成，P1/P2核心草稿中，P3/P4尚未完成；原13项Helper与PV回归通过，新矩阵待完成。研究区obs-filter-research；未部署，成绩和新游戏录制仍NOT VERIFIED。实时断连提前停止可选，缺可靠证据时不开启。后续按计划继续，不将代码草稿称交付完成。
+## 2026-11-07：Codex 手机通知
+
+桌面 Codex 0.167.0-alpha.3.2 已安装用户级 Stop/PermissionRequest 手机通知 Hook，保留原 notify；固定文字通过 ntfy.sh 推送，完成默认优先级、审批高优先级。两种测试请求均获服务端接收，脚本语法及关闭开关通过；手机接收、声音/震动、Hook 信任与真实事件触发尚待用户验收。独立 CLI 0.115.0 默认未启用 Hooks，不承诺兼容。配置和一键操作见 artifacts/codex-phone-notify；主题不纳入 Git。
+
+## 2026-11-07：成绩退出和重试实机监听
+
+PV42 HARD 自然FAIL，Frida 实际捕获 STAGE_RESULT_SWITCH→GameResultTask→SEL_SPR_PV；结果菜单确认返回后捕获 PVsel 并截图确认选曲页。重试已截图确认同曲重开，既有日志记录歌曲加载但无新状态。菜单 Esc 仅选中返回，不是取消。见 OBS_COMMAND_EVENTS.md；已卸载监听，正常通关、取消负例、命令级入口和音效时序仍 NOT VERIFIED。未修改正式 OBS 或部署。
+
+## 2026-11-07：自然FAIL监听实验交接已准备
+
+用户提出新对话实际执行：普通节奏游戏不按音符，等自然FAIL→成绩页→Enter→菜单，分别确认重试和结束游玩。新入口OBS_COMMAND_LISTENER_HANDOFF.md已明确授权范围、工具复用、AHK逐步守卫、单Frida会话、截图/字段交叉确认、事件与命令区分、负例、清理及产物。先完成指令监听与定位，不直接拆DLL；自动FAIL不能扩大为完整正常通关路径通过。
+
+本轮仅完成交接，未启动游戏/探针、未发送输入或改正式Mod。工具启动已验证，成绩/菜单/退出/重播入口仍NOT VERIFIED。下一对话按交接实际跑实验，不重复环境准备，不要求用户逐键操作；最终更新OBS_COMMAND_EVENTS.md、STATUS/PLAN及交接。
+## 2026-11-07：复用DivaInGameSearch研究工具链已核对
+
+用户提供Ghidra 12.2与参照项目路径。确认本机已有Ghidra12.2/JDK25.0.5、Frida17.23.2、AHK2.0.17、NativeCapture及D3D后缓冲采集流程；独立headless已实际启动到用法、Frida原生绑定加载通过，AHK与截图EXE无参数保护启动通过，没有附加、发键或新截图。已读历史Ghidra反编译日志和full-02通过记录，未找到该日期目录的PNG，不声称本轮图像复核。
+
+修正前检的环境解释：REA provider未配置不等于本机工具缺失；参照项目已用直接headless和Node Frida绕开同一适配问题，无需重装或改全局配置。入口/限制见OBS_RESEARCH_TOOLCHAIN.md，凭据artifacts/obs-command-research-20261107/toolchain-check/validation.json。后续在本项目产出定向退出/重播探针与动作断言，不改参照项目、不把旧服装/选曲流程当新命令证据。工具启动/加载VERIFIED，退出/重播函数及SE时序仍NOT VERIFIED，无代码或游戏部署修改。
+## 2026-11-07：OBS退出/重播指令定位前检
+
+用户明确只需监听退出当前游玩或重播的已接受指令；菜单出现/取消/任意确认键不算结束，评分保持录制。需要针对性命令分发逆向和实机动作校验。REA已核对本机EXE身份（与旧音频研究相同SHA），但所有原生反编译提供者均未配置或不支持Windows；仅有暂停/结果相关字符串，未定位命令处理函数，不声称入口或SE先后已确认。没有安装工具、注入、改Hook或部署。凭据artifacts/obs-command-research-20261107/initial-check.json，范围与后续步骤见OBS_STANDALONE_PLAN.md末节。退出/重播入口、指令编号、签名及音效时序NOT VERIFIED；下一步提供可用原生分析引擎后继续定位。
+## 2026-11-07：OBS 独立 DLL、伴奏联动与打歌结束策略核查
+
+用户要求确认能否分离OBS、保留Ctrl+G及卡拉OK伴奏后缀联动，并为打歌保留评分到确认离开本曲。已核对当前源码和现有日志，方案见OBS_STANDALONE_PLAN.md。ObsManager仍直接调用同DLL NonVocalManager，没有跨DLL导出；只接受两种PV模式，模式0被清会话。GameResultTask现一律结束适用于PV，打歌需要按固定会话模式保留评分，确认离曲后才结束。
+
+建议独立录制DLL+现有Helper，卡拉OK提供可选版本化只读ABI，原声/伴奏与PV/打歌分开判断；迁移时关闭旧OBS控制，协调Ctrl+G、ImGui、Hook链和加载顺序。12条有效PVID的模式0日志仅含准备/暂停等，未证实完整评分→确认退出，也未证实退出指令早于菜单SE。异步WebSocket不能据此保证零音效，必要时另做尾标记裁剪。SOURCE REVIEW / LOG EVIDENCE VERIFIED；独立模块与打歌策略NOT IMPLEMENTED，命令级退出/SE时序NOT VERIFIED。本轮仅调查和文档，没有代码、歌词数据、构建或部署修改。下一步最小任务为一首打歌到评分→停留→确认离开及取消/重试的事件验证，再落实分离。
+## 2026-11-04：数字内部读法流程
+
+已确认游戏退出并完成备份部署：5份文件/全部309首B旁路独立SHA与ZIP检查通过，4481份其它文件保持。固定表为已部署，PV057可直接测试。DLL SHA-256 19612BA84CFB071287F70E523175066D510A820A811CF62BA9775BF08352A8C2；备份artifacts/deployment-backups/timing-patterns-20261104-023840，凭据artifacts/b-numbers-20261104/deployment-independent-verification.json。声音/自然感仍需实机验收。
+
+见AUDIO_NUMBER_TIMING.md。裸数字原被B过滤造成消费错位。新增有限读法、完整CTC概率竞争、双裁剪/相邻上下文，不新增数字注音。113数字行扫描，52成功保持、14裸数字目标实跑，PV057六行补齐31/31；另8目标与47行来源/映射问题保留。旧9146时间保持，新9152原始/8902实际/250容量。309首生产、1080p/4K几何、541帧动画及统一DLL装载通过，声音未验收。产物artifacts/b-numbers-20261104，安装状态见deployment凭据；固定覆盖已重生。
+
+## 2026-11-02：方案B未匹配全库补扫
+
+用户随后确认退出并要求部署，已完成200份文件备份/直接安装，309首安装B旁路全部与候选SHA一致，4285份其它文件保持，ZIP完整性通过。固定覆盖表已改为已部署。DLL SHA-256：95ADAFD660FB92D6AE7F59E36BF84C5B403B1951047143BD2C40B41D5E803A25。备份artifacts/deployment-backups/timing-patterns-20261102-231740；独立凭据artifacts/b-unmatched-20261101/deployment-independent-verification.json。声音/自然感仍需实机验收。
+
+入口B_UNMATCHED_REPAIR.md。四批GPU已结束，新增586行/196首（含66行英文整词）；B原始9146、实际字/词8896、容量回退250。309首生产加载、1080p/4K字体审计及602帧连续回放通过；Packaged开头1404ms前零染，PV01022/22、PV61223/23。原8560行时间与Dear保持，主动7行回退保持。仍246首/2255行未全覆盖，完整清单artifacts/b-unmatched-20261101/candidate-report/unmatched-pvs.md；固定覆盖表已更新。统一DLL已构建并独立装载；部署状态见该批deployment凭据，声音/自然感待验收。服装预览跳歌误发需求已取消。
+
+## 2026-10-29：修复 Ctrl+G 窗口交替显示
+
+上次分别取反字体与歌词状态，旧配置字体关闭/歌词开启时导致互相交替。本轮改为以歌词窗口状态统一切换并赋给字体窗口，工具窗口原本跟随歌词；字体初始化/重新载入配置也使用歌词可见性，消除旧配置初始差异。四种初始布尔组合及连续两次切换检查、Release/x64 构建通过。产物 artifacts/font-hotkey-sync-20261029；用户确认退出后已备份、打包并直接部署 DLL/PDB，独立 SHA-256 复核一致，配置保持。DLL SHA-256：A0033D864717A5FEB823999ED988C37FBD16FFFD99C135A64A0B30A303C83AF0。备份 artifacts/deployment-backups/font-hotkey-sync-20261029-013308；部署凭据 artifacts/font-hotkey-sync-20261029/deployment.json。BUILD / LOGIC / DEPLOYMENT VERIFIED；三窗口实际按键效果仍为 IN-GAME VERIFICATION REQUIRED。
+
+## 2026-10-29：字体窗口快捷键改为 Ctrl+G
+
+字体与歌词/工具窗口共用 Ctrl+G 切换，移除 Ctrl+F 字体绑定并同步窗口标题，为搜索 Mod 留出 Ctrl+F。仅修改 Source/mod.cpp 与 Source/managers/font_manager.cpp；没有新增方法或修改歌词、时间数据。Release/x64 构建通过；游戏退出时已备份、打包并直接部署 DLL/PDB，安装与构建 SHA-256 一致，已有配置保持。DLL SHA-256：1E5B812AD5D66CF92791A9A11E09571E5B73DBCFEBA70CCD726399D8330C31FB。凭据 artifacts/font-hotkey-20261029/deployment.json，备份 artifacts/deployment-backups/font-hotkey-20261029-011724。BUILD / DEPLOYMENT VERIFIED；下一步用户启动游戏确认 Ctrl+G 三窗口切换及 Ctrl+F 搜索，IN-GAME VERIFICATION REQUIRED。
+
+## 2026-10-29：重复首轮与逐句声道证据
+
+入口 docs/REPEATED_AUDIO_OCCURRENCES.md。全库389行弱证据风险、58行另一声道实验；PV726第13/14行确认另一组原轨含两轮固定歌声，独立首词锚排除前置感叹声，采用第一轮，未实现循环显示；上行尾元音约771ms不确定性保留，不宣称精度通过。PV244采用24行更强且稳定的完整词上下文，「だい」60→420ms；短促音快扫仍未全消除。PV055四行及PV049三行无可靠首轮证据，按用户要求回退整句渐变。候选309/8560生产加载通过，实际逐字8309/容量回退251；Dear与其它304首时间文件保持，1533帧视频完整解码/像素检查通过，听感未验收。本轮已部署且独立核验，详见下方补记。
+
+部署补记：已确认游戏退出，完成7份文件备份/安装及独立SHA；309份安装B旁路与本轮缓存一致，4477份其它文件保持。DLL SHA-256 07508D7BD0A15F801A17DB1641A1E72E0AC21406C76EB1DFDD6A7AAD3562D1BC；备份 `D:\Work\Projects\VibeCoding\DivaKaraOkeLyrics\artifacts\deployment-backups\timing-patterns-20261029-001337`。覆盖表已重生为已部署状态，声音/自然感待实际验收。
+
+## 2026-10-28：全库典型异常追查与候选
+
+入口 docs/TIMING_PATTERN_REPAIR.md。309首/11151行扫描完成，风险不等于错误。修复音频/PV时钟（真实MUSIC_PLAY非零10首），GPU重新计算；PV438稳定整曲证据自动选择22行。句内标点突跳及换行压缩长音新增通用保护，容量不足恢复旧规则。候选309/8567通过生产加载，8314实际逐字/253旧容量回退保持；Dear32张RGBA逐字节保持。PV091单帧最大93.60→9.56px；PV091/PV438共842帧解码、单调检查通过，未人工听验。固定覆盖表已从本轮候选重生并备份旧表；本轮候选现已部署并独立核验，详见下方部署补记。PV049多轮重复结构、PV612来源EARPHONE不完整消费及其它短路径尚待解决，不宣称所有问题消除。
+
+部署补记：用户确认退出后已完成13份文件备份、直接安装与独立SHA核验；309首安装B时间文件与候选一致，4471份其它文件保持。DLL SHA-256 5319AEE89814DA08C16113A638416BF41DA277064C20A1C7852164CF9CC14004。备份 `D:\Work\Projects\VibeCoding\DivaKaraOkeLyrics\artifacts\deployment-backups\timing-patterns-20261028-015937`；凭据 `artifacts/timing-patterns-20261028/deployment-independent-verification.json`。固定覆盖表已同步为已部署状态，声音/自然感仍待用户验收。
+
+## 自有A/B局部视觉后处理实施（2026-10-28）
+
+用户授权执行计划并全局应用，随后明确脱离MiliKara。本轮只在自有A/B实际几何上自动修整弱界，v5及上游项目不参与/不修改。A采用26处/20行、B74处/74行，新增偏移最大16.656/25.466ms；原始/已有显示时间不改。实际完整弱组合并未通过门槛不强推，采用局部速度衔接。Dear/PV261第32句/PV809保护样本保持，旧/P1/P2、1080p/4K60十二组及两组合唱横向对照通过；实际命中样本速度跳变量降低60%–76%，片段外像素保持。曲线求值P99、顶点、旧路线加载/切换及配置隔离通过。声音/自然感未人工确认。用户明确授权代为结束游戏，DIVA47484实际正常关闭，未强杀。统一部署凭据artifacts/visual-wipe-20261027/deployment.json及独立核验；详见VISUAL_WIPE_POSTPROCESS.md。
+
+
+部署补记：5份文件备份/直接部署及独立SHA/ZIP检查通过；冻结的SRT/TSV共2426份保持，歌词、字体及其它配置保留。DLL SHA-256 8035A6C6C70ADAF4A73D6C3A69A438FEAAA90575D4E61492A83F2467C3C770B8；备份 D:\Work\Projects\VibeCoding\DivaKaraOkeLyrics\artifacts\deployment-backups\visual-wipe-20261028-003858。新增局部开关已开启，现有A/B选择保持；无MiliKara依赖。声音/自然感仍待实机验收。
+
+## 视觉扫光继续后处理：计划已制定（2026-10-27）
+
+用户对比后认为当前带后处理方案整体已不错，要求在此基础上制定明确优化计划。已写 VISUAL_WIPE_POSTPROCESS_PLAN.md：先冻结现状并筛选局部弱边界，做有偏移预算的合组连续扫光，再视收益增加短距离速度过渡；默认全自动、正常片段保持，原始声学/人工结果及歌手合唱功能保留。第一交付仅小样本带声对照，不能先全库改或用平滑掩盖串句。当前只完成计划，未修改算法、时间数据和部署，P0–P4均待实施。
+
+## 原版 MiliKara 四首往返与独立候选已部署（2026-10-27）
+
+已实际实现M0–M3的四首最小链路：原版1.2.0固定提交零修改，隔离Python/GPU依赖和本机8766服务；Dear完整24行可信读音/行锚及三轨通过prepared/API导入，321单元原版GPU推理完成。网页实际验证波形、三轨播放、时间修改保存刷新、锁定、局部重跑/采用、读音编辑器保存、混音试听/WAV导出及libass字幕预览；服务实际重启PID22996→34360后四项目完整JSON相同。声音听感未由本轮确认。
+
+独立v5与游戏MiliKara开关已实现，不改Hook/时钟；逐条区分ctc/manual/held/tail/mixed，完整快照保留原始预测和人工历史，结构/读音变化拒绝盲写。Dear24/24、PV80942/45、PV26138/38、PV24915/45，共119/152行被实际生产C++加载并逐字显示；未知33行整句回退，不能称4首整曲精度支持。14项来源/往返验证、v5来源正反例、旧A309首2533行/旧B309首8567行回归、统一DLL构建/独立装载及Dear1080p/4K真实DX11回放通过。测试性10ms修改已恢复，历史与验证快照保留。
+
+已检查游戏退出，备份并直接部署DLL/PDB、4首独立旁路及2个入口，共8文件；SHA和ZIP CRC独立核验通过。DLL SHA256 `11690FE8F0F15617D3A1FAD072A0C92A355512084DF873CA8082A651DD560F48`；备份 `artifacts/deployment-backups/milikara-20261027-230916`。原A/B、歌词、字体和配置哈希保持，默认选择仍原A/B；游戏Ctrl+G可勾选MiliKara。固定覆盖md/json/csv已从实际验证缓存重生，三路线分列不相加，旧报告保留history。
+
+入口tools/run_milikara.cmd与tools/sync_milikara.cmd；使用与限制见MILIKARA_RUNBOOK.md。原版可选audio-separator未安装，本轮PV261明确用混合原轨；AI、外部抓词、整曲烧录等外围能力未逐项验收。正文拆并/唱法单位变化的自动整套重建未实现，保留项目并报映射冲突。**接口/逻辑/浏览器交互/生产加载/离屏/部署 VERIFIED；声音精度及游戏实际效果 IN-GAME VERIFICATION REQUIRED。**
+
+## MiliKara 完整工作台接入已授权（2026-10-27）
+
+用户明确要求直接接入原版 MiliKara，保留完整网页预览、原曲/人声/伴奏试听、人工编辑和局部重跑，以独立中间适配层连接 DIVA 流程，默认全自动。已核实项目级 HTTP API、prepared/alignment/project 导入导出及音轨接口，计划见 MILIKARA_INTEGRATION_PLAN.md；接下来创建新对话立即实施。当前仅计划与接口核查完成，环境/桥接/网页/回写均 NOT VERIFIED，旧算法、时间数据及部署保持。此授权替代此前调研阶段的只读限制。
+
+## 全库显示顺序、短字与连续动画修复（2026-10-26）
+
+用户多图反馈PV261且确认Dear完美。本轮不改原始音频时间，新增独立B显示副本；309首11151行5857处原交叠在显示层归零，原正文短段5968/注音3099已检查；8567个可加载逐字候选中8314行受约束逐字显示，253行容量不足连续整句并独立列出。PV26119处交叠清除、38行保持逐字；Dear24行不调整，16份旧回放像素完全一致。生产C++全行60Hz及运动边界前后1ms曲线检查、正反例、A/B隔离通过；实际DX11连续PNG/带声MP4及逐帧像素检查新增。声音未听验；不能把显示修整当声学精度。统一部署凭据artifacts/audio-plan-b-display-20261026/game-preview/deployment.json及独立核验。详情AUDIO_CHARACTER_DISPLAY.md。
+
+
+连续动画补充：PV261全部反馈区间生成8段60Hz真实生产回放，共644帧，均完整解码；按生产行身份/透明度识别28次正常淡出，未解释的同一行像素倒退为0。正文和每组Ruby均完成全行60Hz与边界±1ms曲线检查。Dear16份原回放像素一致；声音/自然感仍需人工验收。
+
+
+本轮部署完成：316份文件及ZIP独立SHA/CRC核验通过，原309份A和309份B声学旁路保持。DLL SHA-256 2185DB520D480951FA49133E5280CE092E7F8040B9EE34FDE0FC6A358F263C53；备份 D:\Work\Projects\VibeCoding\DivaKaraOkeLyrics\artifacts\deployment-backups\audio-plan-b-20261026-022103。实际逐字显示8314行，253行容量降级；声音/自然感仍待用户验收。
+
+## 方案B十首补扫及六图修复（2026-10-26）
+
+十首无原生人声已实跑混合直配和估计人声；B8711行原始候选、8567行通过生产加载，增加292行。A309首2533行保持且固定覆盖表重生。Dear24行连续路径修复抢前句与21/22交叠，PV809坏连续路径拒绝；短元音/促音不确定内部界显式合组，B尾标点随末音。真实数据正反例、A/B全库切换、统一DLL构建装载及生产离屏通过，1080p对照已读图。用户已退出DIVA；部署凭据artifacts/audio-plan-b-feedback-20261026/game-preview/deployment.json及独立核验文件。声音/新增实机仍需验收。详见AUDIO_PLAN_B_FEEDBACK_20261026.md。
+
+
+部署补记：本轮已完成备份、直接部署及独立SHA/ZIP核验；314份部署文件、309份A文件保持。DLL SHA-256 BBE174862B55429AB6445EB2EAAC5F0FE77DE9CC2C618BDFA170F52B79242DC6。备份 D:\Work\Projects\VibeCoding\DivaKaraOkeLyrics\artifacts\deployment-backups\audio-plan-b-20261026-011855。游戏内声音与新增效果仍待用户验收。
+
+## 全库方案B游戏试验版已部署（2026-10-25）
+
+309首GPU批跑结束，11151行中8414行原始候选、107133个假名单元；独立校验后8275行可表示为完整正文/Ruby并通过生产C++，Dear24/24。方案B覆盖固定入口artifacts/audio-plan-b/coverage.md/json/csv，分原始候选/游戏试验/精度验收；正式声学精度验收仍0，不能与A口型2533行相加。PV261等没有既有非空人声分轨的曲整句回退，未擅自增加分离模型。
+
+已新增独立v4 audio_ctc协议与同曲即时A/B开关。Ctrl+G→Lyric→「方案B：音频对齐（取消回到A口型）」；已默认开启供用户直接验收，取消立即加载原A，无需重播/换文件/再部署。B文件是lyrics/PVnnn.timing.audio.tsv，A .timing.tsv的309份哈希全部保持。B缺失或非法清空计时并整句回退，不暗混A；SRT、Ruby、歌手、时钟和布局保持。v4只接受audio_ctc，缓冲≤1000ms是存储/搜索边界，实际候选来自±500ms片段，非误差保证。
+
+A2533/B8275全库生产加载、62首歌手/生命周期、A22→B24→A22即时切换、旧协议/混合标签/超界原子拒绝通过。统一Release/x64与独立DLL装载通过；Dear1080p/4K生产DX11回放、B面板24/24和第5/23句PNG已实际读取。声音和实际游戏效果待用户验收，未用computer use或改Hook。
+
+游戏退出后已备份直接部署DLL/PDB及309份B旁路，仅新增/开启audioCharacterTimingEnabled。原A文件和其它TOML设置独立比对保持，ZIP CRC通过。DLL SHA-256 E4918E258A2F81187EDC5025DA5A9033912811E36E0A1242833C1CF137F2B073。备份D:\Work\Projects\VibeCoding\DivaKaraOkeLyrics\artifacts\deployment-backups\audio-plan-b-20261025-235315。凭据artifacts/audio-plan-b/game-preview/deployment.json及deployment-independent-verification.json；8275是游戏试验候选，不是精准已确认行。
+
+23-b一次性自动化已执行并删除；GPU批次已结束，不再后台占用GPU。原始批入口此前LF问题已修为CRLF，后续可双击tools/run_audio_plan_b.cmd，直接Python批算不调用GPT。下一步收集实机A/B反馈和上下文稳定性，不扩大自动发布。
+
+## 23点方案B GPU批跑续研（2026-10-25）
+
+23:00一次性续研已执行。发现此前cmd入口因LF换行被Windows错误解析，实际全库没有启动；已修正CRLF并真实完成Dear24/24行GPU候选，再启动可见全库批处理。当前进度快照302/309首、8224行原始候选，实际进程见artifacts/audio-plan-b/run.lock；读取日志/锁确认结束前不要重复启动或修改已绑定算法。最终统计以独立B覆盖表为准，不以本段快照当完成量。
+
+方案B固定独立入口artifacts/audio-plan-b/coverage.md/json/csv；与A口型2533行分开，正式音频仍0行。Dear24行均有模型原始候选，其中16行留边变化超过100ms；这不是已测听感误差。MP4对照样本已生成artifacts/audio-plan-b/previews/Dear-B-row01.mp4、row05、row23，原500ms/缩短250ms两组同时呈现；PNG及编码后解码PNG已实际读取，中文缺字已修复，声音/准确率等用户判断。HTML也已生成，但离屏浏览器未得到截图，不冒充浏览器验收。
+
+GPU实测11次总推理0.575秒、约1393MiB张量峰值，CPU/GPU最大token差约20ms；源仓库和模型未修改。批处理不调用GPT。简单命令tools\run_audio_plan_b.cmd --all；说明docs/AUDIO_PLAN_B_RUNBOOK.md。剩余工作：全批次结束后运行summarize_audio_plan_b.py独立补全结构回退曲分母并核对音节；用户听验后再研究边界上下文和正式协议，暂不覆盖游戏。
+
+## 人声声学对齐首次模型实验完成（2026-10-25）
+
+音频计划A0/A1已经真实执行，计划AUDIO_CHARACTER_TIMING_PLAN.md；CPU四线程、固定Yohane和日语模型，11次人声/缩短留边/伴奏/静音/错词推理，原token与41个假名候选已保存且完全离线复跑。首句留边变化最大约30ms，第5/23行约510/751ms，后两句不可靠，不能当新增可用。分数高低不是正确概率，声学真实误差仍未测；正式音频0行、口型2533行不变。分析artifacts/audio-character-timing/analysis/report.md。GPU未使用，无需切换性能模式；小段5–8秒约0.9–1.5秒推理，仅此测速口径。下一步A2查漂移与上下文、建立独立听验参考，未校准前不部署。
+
+## 音频逐字路线已开始执行（2026-10-25）
+
+用户已要求制定并开始音频逐字路线，权威执行计划为[AUDIO_CHARACTER_TIMING_PLAN.md](AUDIO_CHARACTER_TIMING_PLAN.md)。已冻结Dear三句输入和Yohane提交9b662fc02732243631d2229c43a800bd1eb5a329；隔离CPU环境核心依赖已安装，先跑人声/伴奏/静音/错词及留边稳定性，不要求用户切换GPU性能模式。首个模型实验启动中，结果以artifacts/audio-character-timing/为准；正式2533行保持，声学精度尚未验证。
+
+## Dear独立人声输入已确认（2026-10-25）
+
+用户已直接听验Dear首句：B组零基声道2/3为清晰无乐器人声，A组0/1为纯伴奏。已记录源音频及片段SHA；不再将该首句标为未听验。音频模型尚未运行，既有全库299个非空分轨仍只是候选，不能推广为全部纯人声。
+
+## 第三轮口型迭代与最终注音合流已部署（2026-10-25）
+
+用户另外明确要求单个子代理研究歌唱强制对齐，已完成官方源码核查及Dear运行1/5/23行、两组声道的六份16k WAV准备；优先Yohane内部CTC音节时段，Qwen默认词粒度及修复值需区分，auto-lrc日语音素链受限。详情docs/research/singing-forced-alignment-feasibility.md；模型未下载、未推理、未听验，无新增声学时间。
+
+从注音任务最终验证快照artifacts/furigana-repair-20261025/final-verified/export/cache接入，重新学习并生成309首。225首至少一行、2533/11151行可用，较2147新增386；原2147逐项无回退/变时/粒度变化。新增386保留全部原假名与正常音节，332行含词组跨度，54行为字/假名簇跨度，不伪称全部严格逐字。固定86首中低覆盖范围973→1138行，65首新增，26首达到至少50%。
+
+PV0287→12/21、PV1002815→17/21、PV6158→11/32、PV2490→1/45、PV0410→6/30、PV26117→19/38；PV73015→19/37、PV81014→18/30，Dear22/24保持。PV041前两句恢复；PV615截图第4句、PV261第3句、PV249英语Sunday/Monday仍未解决。新机制有亚毫秒取整、条件本曲编号、隔离片段、同元音共用组、上下文桥接、三句窗口、长E候选、归零边界、双分支同输出，以及五句两折复核的A/E有限复用。只对回退行重试，不改原首选或游戏Hook。
+
+Python真实/正反例及有限类别独立640例、309份/2533行生产加载与62首歌手/生命周期、统一Release与独立DLL装载通过。五首1080p/4K生产DX11离屏完成并实际读PNG；PV249停顿像素一致且后续推进。新注音partial/reading_only_anchors/reference_spans不进入整行演唱推断；模型自动识别读音/源码变化并重学，生成过程中依赖变化阻止混版清单。
+
+游戏退出后备份并直接部署1731运行文件及配套工具；保持新注音与现场配置，三份顶层配置独立哈希复核；字体/声部/音频/OBS未改。备份D:\Work\Projects\VibeCoding\DivaKaraOkeLyrics\artifacts\deployment-backups\v3-library-20261025-211728，DLL SHA-256 `B17C6A4AE6D6598AC1B8921A2E3EAFA13386CCB8391E3706431A3DE106FDE7AF`。固定覆盖表与JSON/CSV同步本轮，旧2147报告留history。详见CHARACTER_TIMING_ITERATION_3.md与artifacts/v3-iteration-3/validation.json、comparison.json、deployment.json。BUILD / LOGIC / PRODUCTION LOADER / OFFSCREEN / DEPLOYMENT VERIFIED；新增游戏声音/画面IN-GAME VERIFICATION REQUIRED，声学误差未测。
+
+## 缺注音全量恢复已部署（2026-10-25）
+
+用户要求立刻部署供另一逐字对话继续使用，已完成309首全量检查与部署。768个原缺标行全部获恢复，原765个整句零注音行消除；767行全部汉字覆盖，仍有PV403第19行「頭脳回路」局部缺标，明确列为未完成。8行含来源在确定锚间缺词或非演唱旁注的阅读参考，审计reference_spans明确区分，不能宣称演唱确认。新算法先保留原整句成功行，再用来源确认的单调局部词锚、固定假名、明示读音、外来词与数字组恢复，保留位置歧义；原默认词典不覆盖已知来源。9个恢复典型句及18个原回归、翻译/逆序/未知文字拒绝、导出器保护通过。
+
+本轮为离线工具和数据修复，没有修改/重新生成DLL或重算口型时间。先逐行保证原计时行Ruby布局完全不变，再仅重绑时间TSV的META哈希；所有正文/STEP/RUBY时间记录保持。生产C++动态加载309首及原2147个计时行、62首歌手通过。309首全跨度/行号/实际TSV与审计/文件哈希验证通过；8份新旧脚本同步安装。
+
+游戏退出后已备份并直接安装1731份运行文件，同时同步游戏成功缓存，独立核验运行文件/缓存/脚本SHA-256一致，DLL及五份配置保持原哈希。备份`D:\Work\Projects\VibeCoding\DivaKaraOkeLyrics\artifacts\deployment-backups\furigana-local-20261025-210503`；记录`artifacts/furigana-repair-20261025/final-verified/deployment.json`。固定覆盖表已从本轮实际缓存重生并同步，旧表已留history；仍为309首、214首至少一行、2147/11151行，没有新增逐字覆盖。
+
+旁边对话应从`artifacts/furigana-repair-20261025/final-verified/export/cache`继续；交接`HANDOFF.md`说明partial/anchors/reading_only_anchors/reference_spans与时间重绑口径，不能继续用旧注音审计或把参考读音当口型真值。**LOGIC / PRODUCTION LOADER / DEPLOYMENT VERIFIED；PV403单行余缺NOT RESOLVED，新注音画面及新增声学精度IN-GAME VERIFICATION REQUIRED。**
 
 ## 覆盖表固定入口已同步，更新规则已记录（2026-10-25）
 
@@ -8,7 +196,7 @@
 
 按用户要求优先“口型丰富、数量接近歌词但零覆盖”的PV，完成语义读音去重、原事件优先/连续参数备选、局部编号三句复核、多轨完整匹配、短暂桥接备选和相邻句联合归属。确认PV227原始首口型早字幕约47ms，PV030/PV221亦有提前；v3保留一条持续首口型的绝对时间，SRT显示与歌手时间不变，无统一平移、删正常音节或均分。新增源码方法均中文说明，未用computer use，未动游戏hooks/偏移。
 
-309首/11151行中214首至少一行，共2147行候选，约19.3%，无全部行可用曲目。旧960行逐项保持，新增1187行，Dear22/24不变；PV73015/37、PV81014/30、PV03012/32、PV2278/27、PV2216/48、PV09413/32。PV253仍0/43，PV8118/43与erase or zero10/62仍是未验证实际演唱/音频身份的候选。
+309首/11151行中214首至少一行，共2147行候选，约19.3%；PV065《ハジメテノオト》原版28/28行有时间数据，其他曲目尚无全行覆盖。旧960行逐项保持，新增1187行，Dear22/24不变；PV73015/37、PV81014/30、PV03012/32、PV2278/27、PV2216/48、PV09414/32。PV253仍0/43，PV8118/43与erase or zero10/62仍是未验证实际演唱/音频身份的候选。
 
 Python真实数据及正反例、生产C++309份/2147行、62首歌手/生命周期、v3正文/Ruby及非法提前拒绝通过。PV730/PV810/PV094/PV227生产DX11离屏1080p/4K通过，停顿像素一致和恢复推进已核对，提前首字PNG已实际读取；DX11透明/双色/长句回归通过。统一Release与独立DLL装载通过；1731份运行数据及309份生成器/模型指纹核对，141行提前首音。
 

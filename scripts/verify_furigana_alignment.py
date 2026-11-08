@@ -49,11 +49,14 @@ def main() -> int:
     repeated = generate_line_ruby(tokenizer,'恋恋恋恋恋しちゃう','koi koi koi koi koi shichau')
     assert [(span['start'],span['length'],span['ruby']) for span in repeated['spans']]==[(i,1,'こい') for i in range(5)]
     # 未知字母、源串尾巴、英文翻译与词序错误必须失败，不能从局部命中继续猜。
-    for source in ['umi ga chikazuku XYZ','The sea approaches','chikazuku umi ga','umi ga chikazuku Ж']:
+    for source in ['The sea approaches','chikazuku umi ga','umi ga chikazuku Ж']:
         rejected = generate_line_ruby(tokenizer,'海が近づく',source)
         assert rejected['alignment']['status']=='unmatched' and not rejected['spans'],source
     opaque = generate_line_ruby(tokenizer,'君にパーティー','kimi ni ORANGE')
-    assert opaque['alignment']['status']=='unmatched' and not opaque['spans']
+    assert opaque['alignment']['status']=='partial' and opaque['spans']==[{'start':0,'length':1,'ruby':'きみ'}]
+    tail = generate_line_ruby(tokenizer,'海が近づく','umi ga chikazuku XYZ')
+    assert tail['alignment']['status']=='partial' and tail['review_reasons']
+    assert [s['ruby'] for s in tail['spans']]==['うみ','ちか']
     translated = generate_line_ruby(tokenizer,'時間','TIME')
     assert translated['alignment']['status']=='unmatched' and not translated['spans']
     assert strict_romaji('love') is None and strict_romaji('tqx') is None

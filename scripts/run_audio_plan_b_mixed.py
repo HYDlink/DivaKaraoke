@@ -85,8 +85,8 @@ def evaluate(root: Path, cache: Path, entry: dict, track: dict, target: Path, mo
         try:
             clip = Path(item["candidates"][0]["file"])
             waveform = read_wave(clip)
-            a = align_case(engine, modules, item, waveform, item["romaji"], "vocal", item["crop_start_ms"], results)
-            b = align_case(engine, modules, item, waveform[:, 4000:-4000], item["romaji"], "vocal_trim250", item["crop_start_ms"] + 250, results)
+            a = align_case(engine, modules, item, waveform, item["romaji"], "vocal", item["alignment_offset_ms"], results)
+            b = align_case(engine, modules, item, waveform[:, 4000:-4000], item["romaji"], "vocal_trim250", item["alignment_offset_ms"] + 250, results)
             if not a.get("kana_units") or len(a["tokens"]) != len(b["tokens"]):
                 raise ValueError("假名消费或双留边对照不完整。")
             for value, label in [(a, "vocal"), (b, "vocal_trim250")]:
@@ -100,9 +100,9 @@ def evaluate(root: Path, cache: Path, entry: dict, track: dict, target: Path, mo
             song["candidate_rows"].append(number)
             scores.append(a["mean_token_score"])
             if index == 0:
-                align_case(engine, modules, item, torch.zeros_like(waveform), item["romaji"], "silence", item["crop_start_ms"], results)
+                align_case(engine, modules, item, torch.zeros_like(waveform), item["romaji"], "silence", item["alignment_offset_ms"], results)
                 wrong = item["romaji"].translate(str.maketrans("aiueo", "iueoa"))
-                align_case(engine, modules, item, waveform, wrong, "wrong_lyrics", item["crop_start_ms"], results)
+                align_case(engine, modules, item, waveform, wrong, "wrong_lyrics", item["alignment_offset_ms"], results)
             log(root, f"PV{pv:03d}第{number}/{song['lines']}句完成；裁剪差{change:.1f}ms，仅为候选。")
         except Exception as error:
             save(results / f"row{number:02d}-failure.json", {"状态": "该行失败", "原因": str(error), "类型": type(error).__name__})

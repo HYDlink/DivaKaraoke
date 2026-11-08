@@ -12,6 +12,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from furigana_alignment import align_lyric_reading
+from furigana_recovery import local_source_recovery, merge_confirmed_spans
 
 
 KANJI_PATTERN = re.compile(r"[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff々〆]")
@@ -107,6 +108,12 @@ def generate_line_ruby(tokenizer: object, text: str, romaji: str) -> dict:
              for span in dictionary_token_spans(token)]
     particles = {token.start for token in tokens if token.part_of_speech == "助詞"}
     alignment = align_lyric_reading(text, romaji, hints, particles)
+    if alignment["status"] in {"unmatched","ambiguous"}:
+        previous = alignment
+        recovered = local_source_recovery(text,romaji,tokens,dictionary_token_spans)
+        if recovered["spans"]:
+            recovered['spans'] = merge_confirmed_spans(previous['spans'],recovered['spans'])
+            alignment = {**recovered,"whole_line_failure":previous}
     spans = alignment["spans"]
     reasons = []
     if alignment["status"] == "missing":
@@ -118,6 +125,12 @@ def generate_line_ruby(tokenizer: object, text: str, romaji: str) -> dict:
         strategy = "来源唱法整句对齐" if alignment["status"] == "aligned" else "来源唱法对齐待复核"
         if alignment["status"] == "unmatched":
             reasons.append(alignment["reason"])
+            if alignment.get('reference_spans'):
+                reasons.append('含词典阅读参考：来源缺词或非演唱旁注，不能当作唱法已确认')
+        elif alignment["status"] == "partial":
+            reasons.append(alignment["reason"])
+            if alignment.get('reference_spans'):
+                reasons.append('含词典阅读参考：来源缺词或非演唱旁注，不能当作唱法已确认')
         elif alignment["status"] == "ambiguous":
             reasons.append("整句存在并列切分，歧义汉字未猜读：" + "、".join(alignment["ambiguous_groups"]))
     covered = {position for span in spans for position in range(span["start"],span["start"]+span["length"])}
@@ -173,7 +186,7 @@ def generate_timeline_sidecar(tokenizer: object, timeline_document: dict, direct
             tsv.append(f"{runtime_index}\t" + ";".join(f"{span['start']}:{span['length']}:{span['ruby']}" for span in generated["spans"]))
         rows.append({"index":index,"runtime_index":runtime_index if valid else None,"lyric_id":lyric_id,
                      "japanese":text,"romaji":romaji,"source":selected[0] if selected else None,**generated})
-    return "\n".join(tsv)+"\n",{"format":"MMFreeLyrics Ruby v1","algorithm":"整句来源对齐 v2","pvId":pv_id,"rows":rows}
+    return "\n".join(tsv)+"\n",{"format":"MMFreeLyrics Ruby v1","algorithm":"整句与来源词锚对齐 v3","pvId":pv_id,"rows":rows}
 
 
 def parse_arguments() -> argparse.Namespace:
