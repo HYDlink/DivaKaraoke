@@ -420,7 +420,7 @@ class RecordingController:
         if self.retry_hold and self.retry_hold["token"] == token:
             return True
         context = self.filter_owner
-        if (not self.ffmpeg or not enabled or self.owner != token or not context or not context.get("finished")
+        if (not self.ffmpeg or not enabled or self.owner != token or not context or not context.get("finished") or context.get("retry_restart")
                 or context.get("end_reason") != 2 or context.get("naming_mode", 2) != 2):
             return False
         status = self.record_status()
@@ -610,7 +610,7 @@ class RecordingController:
             self.restore_template()
 
     # v3快照按序号幂等处理，上一局终态确认后才能处理重试的新attempt。
-    def process_filtered(self, pid, epoch, enabled, active, pvid, test_counter, title, non_vocal, sequence, values, sent_at=None, launch_id=0, discard_action=0, end_reason=0, naming_mode=2, metadata_ready=True, refine=False):
+    def process_filtered(self, pid, epoch, enabled, active, pvid, test_counter, title, non_vocal, sequence, values, sent_at=None, launch_id=0, discard_action=0, end_reason=0, naming_mode=2, metadata_ready=True, refine=0):
         with self.lock:
             self.last_heartbeat = self.clock()
             sequence_key = (pid, launch_id)
@@ -627,7 +627,7 @@ class RecordingController:
                        "finished": bool(finished), "result": result, "discard_action": discard_action, "end_reason": end_reason,
                        "naming_mode": naming_mode, "metadata_ready": bool(metadata_ready), "non_vocal": non_vocal,
                        "final_title_stem": safe_recording_stem(title, pvid, None) if metadata_ready else None,
-                       "refine_mode": bool(refine)}
+                       "refine_mode": refine == 1, "retry_restart": refine == 2}
             key = ":".join(map(str, token))
             if self.current != token and self.owner != token and key in self.archive.records:
                 self.stop_owned()
@@ -827,8 +827,9 @@ def serve_pipe(controller, stopping):
                         naming_mode = 2 if parts[0] == "v3" else int(parts[26])
                         end_reason = 0 if parts[0] == "v3" else int(parts[27])
                         ready = int(parts[28]) if parts[0] in ("v5", "v6") else 1
+                        # v6末字段为重试切分方式：0快速、1精确、2直接重录。
                         refine = int(parts[29]) if parts[0] == "v6" else 0
-                        if ready not in (0, 1) or refine not in (0, 1):
+                        if ready not in (0, 1) or refine not in (0, 1, 2):
                             raise ValueError("无效的播放确认字段")
                         if sequence < 1 or naming_mode not in (0, 1, 2) or end_reason not in (0, 1, 2):
                             raise ValueError("无效attempt身份")
@@ -837,7 +838,7 @@ def serve_pipe(controller, stopping):
                                 raise ValueError("无效游戏attempt身份")
                             reply = controller.process_filtered(pid, epoch, bool(enabled), bool(active), pvid, test,
                                 title, non_vocal if naming_mode == 1 else None, sequence, list(map(int, parts[10:23])),
-                                int(parts[23]), int(parts[24]), int(parts[25]), end_reason, naming_mode, bool(ready), bool(refine))
+                                int(parts[23]), int(parts[24]), int(parts[25]), end_reason, naming_mode, bool(ready), refine)
                         else:
                             reply = controller.process(pid, epoch, bool(enabled), bool(active), pvid, test,
                                 title, non_vocal if naming_mode == 1 else None)

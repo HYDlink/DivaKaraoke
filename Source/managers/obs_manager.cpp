@@ -24,7 +24,8 @@ void ObsManager::Load() {
             includeLoading = toml::find_or<bool>(cfg, "include_loading", false);
             retentionPolicy = toml::find_or<int>(cfg, "retention_policy", 0);
             discardAction = toml::find_or<int>(cfg, "discard_action", 0) == 1 ? 1 : 0;
-            retrySplit = toml::find_or<int>(cfg, "retry_split", 0) == 1 ? 1 : 0;
+            retrySplit = toml::find_or<int>(cfg, "retry_split", 0);
+            if (retrySplit < 0 || retrySplit > 2) retrySplit = 0;
             refineOverlay = toml::find_or<bool>(cfg, "refine_overlay", true);
             if (retentionPolicy < 0 || retentionPolicy > 4) retentionPolicy = 0;
         }
@@ -50,7 +51,7 @@ void ObsManager::Save() {
             << "retention_policy = " << retentionPolicy << "\n"
             << "# 弃片处理：0=移入子文件夹，1=直接删除\n"
             << "discard_action = " << discardAction << "\n"
-            << "# 重试切分：0=快速无损，1=精确（离开曲目后精修）\n"
+            << "# 重试切分：0=快速无损，1=精确（离开曲目后精修），2=直接重录（停录再开）\n"
             << "retry_split = " << retrySplit << "\n"
             << "refine_overlay = " << (refineOverlay ? "true" : "false") << "\n";
     }
@@ -91,7 +92,8 @@ void ObsManager::EnsureWorker() {
 
 // 中文曲名编码成十六进制，避免空格、换行和管道协议分隔符冲突。
 void ObsManager::Publish() {
-    const bool record = enabled && (session.rhythm ? autoRecordGame && session.armedAtStart : autoRecord);
+    // PV与游戏都只认开播时的武装：播放中途才开启联动或启动助手，不补录半首。
+    const bool record = enabled && session.armedAtStart && (session.rhythm ? autoRecordGame : autoRecord);
     std::ostringstream attempt;
     const int namingMode = session.rhythm ? 2 : (karaokeLinked ? 1 : 0);
     {
@@ -222,13 +224,19 @@ void ObsManager::OnGameState(const char* state) {
 
 // 开局只冻结设置和曲目身份，加载阶段不借用上一首等待画面标题或未应用的伴奏状态。
 void ObsManager::FreezeAttempt(bool loading) {
-    session.armedAtStart = enabled && autoRecordGame;
+    session.armedAtStart = enabled && (session.rhythm ? autoRecordGame : autoRecord) && HelperOnline();
     session.policy = retentionPolicy; session.discardAction = discardAction;
     session.difficulty = pvsel ? static_cast<int>(pvsel->diff) : -1;
     session.edition = pvsel && pvsel->diffEx ? 1 : 0;
     nonVocal = loading ? false : NonVocalManager_Inst.IsNonVocalApplied();
     title = !loading && PVWaitScreenInfo ? PVWaitScreenInfo->Name : std::string();
     if (title.size() > 1000) title.clear();
+}
+
+// 后台每秒心跳，Helper忙于停录时回复可能延迟数秒，10秒内回复过即视为在线。
+bool ObsManager::HelperOnline() const {
+    const auto seen = helperSeenTick.load();
+    return seen && GetTickCount64() - seen <= 10000;
 }
 
 // 加载与无加载页重试使用相同attempt；本地准备不触发任何游戏动作。
@@ -362,6 +370,7 @@ void ObsManager::Worker() {
             const std::string reply = Exchange(current);
             { std::lock_guard<std::mutex> lock(guard); status = reply;
                 if (reply.rfind("v6ok ", 0) == 0) {
+                    helperSeenTick = GetTickCount64();
                     // v6回复为「v6ok 序号 R剩余精修段数 状态」。
                     auto text = reply.find(' ', 5);
                     if (text != std::string::npos && reply.compare(text + 1, 1, "R") == 0) {
@@ -423,11 +432,12 @@ void ObsManager::OnImGUI() {
         if (retentionPolicy != 4)
             changed = ImGui::Combo("弃片处理方式", &discardAction, "移入弃片文件夹\0直接删除（不可恢复）\0") || changed;
         if (!nativeScore.Supported()) ImGui::TextWrapped("当前版本无法确认成绩；完成的录像将进入待检查。");
-        if (session.rhythm && session.began && !session.armedAtStart)
-            ImGui::TextWrapped("本局开始时未开启游戏录制，将从下一局生效。");
-        changed = ImGui::Combo("重试切分", &retrySplit, "快速（新一局开头带约1秒重试画面）\0精确（离开曲目后精修开头）\0") || changed;
-        ImGui::TextWrapped(retrySplit ? "精确：离开曲目后用显卡重新编码新一局开头，约8倍实时；新一首开始录制时自动暂停，录完继续。需要ffmpeg。" :
-            "快速：无损切分，几秒完成。需要ffmpeg；没有时重试会停录再开，开头约少0.35秒。");
+        changed = ImGui::Combo("重试切分", &retrySplit, "快速（新一局开头带约1秒重试画面）\0精确（离开曲目后精修开头）\0直接重录（停录再开）\0") || changed;
+        static const char* splitHints[] = {
+            "快速：重试时录像不停，离开后把整段无损切成每局一个文件，几秒完成。切分要用ffmpeg；没有时自动改为直接重录。",
+            "精确：先快速切分，离开曲目后用显卡重新编码新一局开头，约8倍实时；新一首开始录制时自动暂停，录完继续。需要ffmpeg。",
+            "直接重录：重试时停止旧录像、立刻开始新录像，不需要ffmpeg；新一局开头约少0.35秒。" };
+        ImGui::TextWrapped("%s", splitHints[retrySplit]);
         if (retrySplit == 1 || refinePending > 0)
             changed = ImGui::Checkbox("不录制时在游戏内显示精修进度", &refineOverlay) || changed;
         ImGui::TextWrapped(retentionPolicy == 4 ? "成绩读不出等异常录像进入待检查。设置从下一局生效。" :
@@ -438,6 +448,8 @@ void ObsManager::OnImGUI() {
         Publish();
         if (enabled) EnsureWorker();
     }
+    if (enabled && session.began && !session.armedAtStart && (session.rhythm ? autoRecordGame : autoRecord))
+        ImGui::TextWrapped(HelperOnline() ? "本首开始时未开启录制，从下一首生效。" : "本首开始时录制助手未连接，从下一首生效。");
     ImGui::TextUnformatted("设置已启用自动保存");
     if (ImGui::Button("测试 OBS 连接")) { ++testCounter; Publish(); EnsureWorker(); }
     std::string current;

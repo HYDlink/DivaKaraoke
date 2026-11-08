@@ -17,7 +17,7 @@ private:
     bool includeLoading = false;
     int retentionPolicy = 0;
     int discardAction = 0;
-    // 重试切分：0快速无损、1精确（离开曲目后精修）；refinePending来自Helper回报的剩余精修段数。
+    // 重试切分：0快速无损、1精确（离开曲目后精修）、2直接重录（停录再开）；refinePending来自Helper回报的剩余精修段数。
     int retrySplit = 0;
     bool refineOverlay = true;
     int refinePending = 0;
@@ -54,6 +54,9 @@ private:
     bool hasPublished = false;
     std::string status = "未启用；请先启动录制助手";
     std::atomic<bool> workerStarted{ false };
+    // 最近一次Helper正常回复的时刻；开播时助手不在线就不武装本首，晚开助手不会补录半首。
+    std::atomic<unsigned long long> helperSeenTick{ 0 };
+    bool HelperOnline() const;
     // 加载独立配置，默认关闭，避免影响既有歌词配置。
     void Load();
     // 保存两个联动开关到模组自身目录。

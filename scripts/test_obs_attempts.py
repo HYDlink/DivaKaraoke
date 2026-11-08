@@ -206,6 +206,21 @@ def test_retry_hold_expires():
     assert obs.calls.count("StopRecord") == 1 and not cuts and Path(record["finalPath"]).name == "测试曲 [重试].mkv"
 
 
+# 直接重录：有ffmpeg也不续录，重试时停旧录像、立刻开新录像，不切分。
+def test_retry_restart_mode():
+    obs = fixtures.FakeObs()
+    controller, cuts = chain_controller(obs)
+    send(controller, 1, policy=1, refine=2)
+    send(controller, 2, active=False, finished=True, seen=True, policy=1, result=sample(1), end_reason=2, refine=2)
+    assert obs.calls.count("StopRecord") == 1 and controller.retry_hold is None
+    send(controller, 3, epoch=2, policy=1, refine=2)
+    assert obs.calls.count("StartRecord") == 2 and controller.chain is None
+    send(controller, 4, epoch=2, active=False, finished=True, seen=True, policy=1, result=sample(3), end_reason=1, refine=2)
+    first, second = controller.archive.records["999:1:42"], controller.archive.records["999:2:42"]
+    assert not cuts and Path(first["finalPath"]).name == "测试曲 [NOT CLEAR].mkv"
+    assert Path(second["finalPath"]).name == "测试曲 [GREAT].mkv"
+
+
 # 续录中用户在OBS手动停止：按头一局的唯一临时名认出整段，照样切开，未结束的一局进待检查。
 def test_retry_chain_manual_stop():
     obs = fixtures.FakeObs()
@@ -460,6 +475,18 @@ def test_cancel_loading():
         assert controller.archive.records["999:1:42"]["state"] == ("review" if mode == 0 else "discarded")
 
 
+# PV播放中按方向键跳到下一首：上一首没播完也照常保留，按曲名命名，不进待检查。
+def test_pv_skip_kept():
+    for mode in (0, 1):
+        obs = fixtures.FakeObs()
+        controller = helper.RecordingController(obs)
+        send(controller, 1, naming_mode=mode, title="上一首", non_vocal=False)
+        send(controller, 2, epoch=2, naming_mode=mode, title="下一首", non_vocal=False)
+        record = controller.archive.records["999:1:42"]
+        assert record["state"] == "kept" and Path(record["finalPath"]).stem == ("上一首", "上一首-On Vocal")[mode]
+        assert obs.calls.count("StartRecord") == 2
+
+
 # 所有v5模式均经真正Windows管道解码，兼容性回归继续独立运行v3/v4。
 def test_v5_modes():
     for mode in range(3):
@@ -506,8 +533,8 @@ def main():
     tests = [test_policies, test_direct_delete_safety, test_result_retry_and_abort, test_archive_categories,
              test_ownership_and_disconnect, test_heartbeat_and_restore, test_untrusted_paths_and_lost_response,
              test_expired_and_recovered_attempts, test_v3_pipe, test_v4_modes, test_result_filenames, test_final_name_collisions,
-             test_loading_metadata_and_retry, test_cancel_loading, test_v5_modes, test_keep_all_policy, test_manual_stop_adopted, test_unique_temporary_names,
-             test_retry_chain, test_retry_hold_expires, test_retry_chain_manual_stop,
+             test_loading_metadata_and_retry, test_cancel_loading, test_pv_skip_kept, test_v5_modes, test_keep_all_policy, test_manual_stop_adopted, test_unique_temporary_names,
+             test_retry_chain, test_retry_hold_expires, test_retry_chain_manual_stop, test_retry_restart_mode,
              test_retry_refine_offsets, test_refiner_real_ffmpeg]
     for test in tests:
         test()

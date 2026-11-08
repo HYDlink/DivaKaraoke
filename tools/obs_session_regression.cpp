@@ -30,7 +30,7 @@ bool VerifyPublishChanges() {
         if (field == 0) ++manager.session.epoch;
         if (field == 1) manager.session.pvid = 261;
         if (field == 2) manager.session.active = true;
-        if (field == 3) { manager.enabled = true; manager.autoRecord = true; }
+        if (field == 3) { manager.enabled = true; manager.autoRecord = true; manager.session.armedAtStart = true; }
         if (field == 4) ++manager.testCounter;
         if (field == 5) manager.nonVocal = true;
         if (field == 6) manager.enabled = false;
@@ -270,10 +270,46 @@ bool VerifyLoadingRecording() {
 }
 
 // 检查核心会话边界；失败时只输出中文，不访问真实游戏或 OBS。
+// 读出快照里的录制请求位（第4个字段）。
+static bool RequestsRecording(const std::string& request) {
+    std::istringstream in(request);
+    std::string version, pid, epoch, record;
+    in >> version >> pid >> epoch >> record;
+    return record == "1";
+}
+
+// PV也只认开播时的武装：助手没在线或中途才勾选自动录制，都不补录半首。
+bool VerifyPvArmGate() {
+    PvSelector selector{}; selector.PVID = 28; selector.gameModeIndex = 0x0101;
+    DivaPlaybackStatus clock{}; DivaPlaybackStatus2 playing{}; playing.isPlaying = 1;
+    PVWaitScreenInfoStruct info{}; info.Name = "测试PV";
+    pvsel = &selector; playbackStatus = &clock; playbackStatus2 = &playing; PVWaitScreenInfo = &info;
+    ObsManager manager; manager.initialized = manager.enabled = manager.autoRecord = true;
+    auto play = [&] {
+        manager.OnGameState("PV POST PROCESS TASK");
+        clock.currentPlaybackTime = 0.0f; manager.OnFrame();
+        clock.currentPlaybackTime = 0.1f; manager.OnFrame();
+    };
+    play();
+    bool ok = manager.session.active && !manager.session.armedAtStart && !RequestsRecording(manager.request);
+    manager.helperSeenTick = GetTickCount64();
+    play();
+    ok = ok && manager.session.armedAtStart && RequestsRecording(manager.request);
+    manager.autoRecord = false;
+    play();
+    manager.autoRecord = true;
+    clock.currentPlaybackTime = 4.0f; manager.OnFrame();
+    ok = ok && !manager.session.armedAtStart && !RequestsRecording(manager.request);
+    pvsel = nullptr; playbackStatus = nullptr; playbackStatus2 = nullptr; PVWaitScreenInfo = nullptr;
+    return ok;
+}
+
 int main() {
     SetConsoleOutputCP(CP_UTF8);
     if (!VerifyLoadingRecording()) { puts("加载画面及无加载页重试回归失败。"); return 16; }
     puts("加载录制回归通过：PV/游戏、旧时钟/标题、初次音频不切片、无加载页重试及开关下一次生效。");
+    if (!VerifyPvArmGate()) { puts("PV开播武装回归失败：中途开启或助手离线时不应录制。"); return 17; }
+    puts("PV开播武装回归通过：助手离线、中途勾选均不补录半首。");
     if (!VerifyPublishChanges()) { puts("OBS 快照去重失败。"); return 12; }
     if (!VerifyRhythmAttempts()) { puts("打歌attempt与结算冻结回归失败。"); return 15; }
     std::filesystem::create_directories("artifacts/obs-single-end");

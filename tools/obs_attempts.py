@@ -118,7 +118,8 @@ class AttemptArchive:
     # 封装结束后才按真实outputPath处理，失败或路径不符只记录待检查，不删除其它文件。
     def finish(self, token, context, expected, output_path):
         pv = context.get("naming_mode", 2) != 2
-        verdict = ("keep" if context.get("metadata_ready") and context["finished"] else "review") if pv else disposition(context["result"], context["policy"], context["finished"], context["result_seen"])
+        # PV没有成绩：已开始播放就照常保留，中途跳到下一首/退出也算玩家想录到这里；只录到加载画面的才待检查。
+        verdict = ("keep" if context.get("metadata_ready") else "review") if pv else disposition(context["result"], context["policy"], context["finished"], context["result_seen"])
         self.update(token, state="stopping", outputPath=output_path, result=context["result"], verdict=verdict)
         try:
             path = Path(output_path)
