@@ -4,7 +4,6 @@ Ctrl+G打开设置。游戏侧由DivaModLoader加载DivaObsRecorder.dll；OBS侧
 
 新电脑第一次配置请先看同目录的《安装与配置教程.md》，本文是功能与行为的详细说明。
 
-2026-11-08交互/自动保存/结果命名版本：构建与隔离回归通过。安装凭据及当前部署状态见OBS_ACTIVE_HANDOFF.md；实际游戏输入、成绩与成片效果仍需验收。
 
 ## 中文操作
 
@@ -70,23 +69,4 @@ obs-runtime.log记录生命周期；tools/obs-recordings.log记录本功能路�
 
 本版按结算筛选，尚未开放“断Combo实时提前停止”；不能用不可靠的Combo下降或score-mm过滤后的部分判定代替完整结算。也不承诺帧精确去除退出菜单音效。
 
-## 测试方法
-
-不要求玩家亲自打出FC/F0：开发回归使用隔离成绩样本，不写游戏成绩或存档；生产C++状态机、真实临时文件和管道都参与验证。真实OBS短片只证明接口、归属、命名、归档和模板恢复，不等于真实游戏PERFECT/F0已验收。失败链有此前实际游戏证据；正常通关/真实FC/F0和独立/联装长时间效果需按本批验证记录区分。
-
-从源码根目录可重复运行：
-
-```text
-python scripts/test_obs_helper.py
-python scripts/test_obs_attempts.py
-```
-
-明确要创建真实测试短片时运行（反斜杠为展示续行，PowerShell应换反引号）：
-
-```text
-python scripts/verify_obs_attempts.py \
-  --config "本机私有obs-helper.json" \
-  --output "artifacts/本轮新的OBS接口验证目录"
-```
-
-只在OBS空闲时测试，不操作已有录像。发行包不含密码、歌词缓存、游戏文件或本机路径；日志和私有恢复账本也不随包发布。
+开发者的回归测试与真实OBS验证方法见源码仓库的 docs/OBS_RESULT_FILTER_IMPLEMENTATION.md，不随安装包发布。

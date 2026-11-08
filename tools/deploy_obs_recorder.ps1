@@ -2,7 +2,9 @@
 [CmdletBinding()]
 param(
     # 目标游戏目录：只在其mods/DivaKaraoke及mods/DivaObsRecorder内安装。
-    [string]$GameDirectory = 'E:\SteamLibrary\steamapps\common\Hatsune Miku Project DIVA Mega Mix Plus'
+    [string]$GameDirectory = 'E:\SteamLibrary\steamapps\common\Hatsune Miku Project DIVA Mega Mix Plus',
+    # 只生成公开安装包，不备份、不替换游戏目录文件；游戏运行中也可执行。
+    [switch]$PackageOnly
 )
 $ErrorActionPreference = 'Stop'
 try {
@@ -12,8 +14,11 @@ try {
     $old = Join-Path $mods 'DivaKaraoke'
     if (-not (Test-Path -LiteralPath $old)) { throw '缺少DivaKaraoke目录；旧名称安装请先运行rename_karaoke_mod.ps1迁移，禁止重新创建MMFreeLyrics。' }
     $recorder = Join-Path $mods 'DivaObsRecorder'
-    if (Get-Process -Name DivaMegaMix -ErrorAction SilentlyContinue) { throw '游戏仍在运行，未部署。' }
+    if (-not $PackageOnly -and (Get-Process -Name DivaMegaMix -ErrorAction SilentlyContinue)) { throw '游戏仍在运行，未部署。' }
     [void](New-Item -ItemType Directory -Force $artifact)
+    # 每次从空目录打包，避免旧版本已删除的文件残留在公开包里。
+    $public = Join-Path $artifact 'public'
+    if (Test-Path -LiteralPath $public) { Remove-Item -LiteralPath $public -Recurse -Force }
     $backup = Join-Path $root ('artifacts\deployment-backups\obs-recorder-' + (Get-Date -Format 'yyyyMMdd-HHmmss'))
     # 显式priority列表相当于加载白名单；独立DLL必须注册，不能仅复制文件。
     $loaderConfig = Join-Path $GameDirectory 'config.toml'
@@ -80,7 +85,7 @@ try {
             $preserved[$entry.Target] = (Get-FileHash -LiteralPath $entry.Target -Algorithm SHA256).Hash
         }
         $entry.Hash = (Get-FileHash -LiteralPath $entry.Source -Algorithm SHA256).Hash
-        if (Test-Path -LiteralPath $entry.Target) {
+        if (-not $PackageOnly -and (Test-Path -LiteralPath $entry.Target)) {
             $backupFile = Join-Path $backup $entry.Relative
             [void](New-Item -ItemType Directory -Force (Split-Path -Parent $backupFile))
             Copy-Item -LiteralPath $entry.Target -Destination $backupFile
@@ -93,6 +98,7 @@ try {
         }
     }
     Compress-Archive -Path (Join-Path $artifact 'public\*') -DestinationPath (Join-Path $artifact 'DivaObsRecorder.zip') -Force
+    if ($PackageOnly) { Write-Output ("仅打包完成：" + (Join-Path $artifact 'DivaObsRecorder.zip')); return }
     if (Get-Process -Name DivaMegaMix -ErrorAction SilentlyContinue) { throw '游戏重新启动，尚未替换文件。' }
     if ($loaderUpdated -ne $loaderOriginal) {
         [void](New-Item -ItemType Directory -Force $backup)
