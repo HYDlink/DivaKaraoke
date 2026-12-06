@@ -53,6 +53,7 @@ public:
     bool miliKaraCharacterTimingEnabled = false;
     // 可独立回退的局部视觉扫光平滑；缺字段时保持旧效果。
     bool visualWipePostprocessEnabled = false;
+	bool renderLyricsUnderNotes = true;
 	bool ktvPreviewEnabled;
 	// ImGui Styles
 	float WindowBorderSize;
@@ -67,6 +68,7 @@ public:
 	bool Load();
 	static void SaveGlobalConfig();
 	static void LoadGlobalConfig();
+	static bool SaveGuiVisibility(bool show);
 };
 // 首次使用时创建配置对象，避免 DLL 装载期构造含 STL/TOML 成员的全局对象。
 Config& GetGlobalConfig();

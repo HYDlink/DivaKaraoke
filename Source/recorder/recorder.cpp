@@ -97,6 +97,7 @@ static void __cdecl BridgeEvent(void*, int32_t event, const char* text) {
     if (event == 4) {
         DivaRecordingSnapshotV1 data;
         if (queryBridge(&data)) visible = data.visible != 0;
+        if (initialized) ObsManager_Inst.SetShowGui(visible.load());
         if (!visible) { capturedButtons = 0; PublishInputCapture(0); SaveWindowSettings(); }
         return;
     }
@@ -267,6 +268,7 @@ extern "C" __declspec(dllexport) void Init() {
         ImFontGlyphRangesBuilder builder;
         builder.AddRanges(ImGui::GetIO().Fonts->GetGlyphRangesChineseSimplifiedCommon());
         builder.AddText(u8"弃片处理方式移入文件夹直接删除不可恢复始终确定合格停录设置从下一局生效");
+        builder.AddText(u8"对产生的所有生效异常不会被仅手动退出视为切歌保留播完整首任何中断播放列表录制开始后的每一包括暂停等操作单曲及自然重播子目录永久");
         builder.AddText(u8"全部保留含失败退出重试打完整首未通关零丢弃其余所有包括每一局录像文件名标注实际结果成绩读不出等异常进入待检查且为达成率到通关线的及以上");
         builder.AddText(u8"重试切分快速新一局开头带约秒画面精确离开曲目后精修用显卡重新编码倍实时首开始时自动暂停录完继续需要无损几秒成没有停再少段不游戏内显示进度中剩余");
         builder.AddText(u8"设置已启用自动保存权限独立联动原声伴奏后缀实际结果正常结束窗口位置记忆");
@@ -277,7 +279,11 @@ extern "C" __declspec(dllexport) void Init() {
             ranges.Data);
     }
     initialized = ready;
-    if (ready) { ObsManager_Inst.SetKaraokeLinked(bridgeActive); ObsManager_Inst.Init(); }
+    if (ready) {
+        ObsManager_Inst.SetKaraokeLinked(bridgeActive);
+        ObsManager_Inst.Init();
+        if (!bridgeActive) visible = ObsManager_Inst.ShowGui();
+    }
 }
 
 // 独立DML渲染入口；不共享卡拉OK的ImGui对象或字体图集。
@@ -299,6 +305,7 @@ extern "C" __declspec(dllexport) void OnFrame(IDXGISwapChain*) {
     const bool hotkey = GetForegroundWindow() == window && GetAsyncKeyState(VK_CONTROL) < 0 && GetAsyncKeyState('G') < 0;
     if (!bridgeActive && hotkey && !previousHotkey) {
         visible = !visible.load();
+        if (initialized) ObsManager_Inst.SetShowGui(visible.load());
         if (!visible) { capturedButtons = 0; PublishInputCapture(0); SaveWindowSettings(); }
     }
     previousHotkey = hotkey;

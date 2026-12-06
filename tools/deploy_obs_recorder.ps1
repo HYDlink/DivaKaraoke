@@ -43,7 +43,6 @@ try {
     else { [IO.File]::WriteAllText($settingsSource, "# 独立录制默认关闭，Ctrl+G选择后保存。`nenabled = false`nauto_record_pv = false`nauto_record_game = false`nretention_policy = 0`ndiscard_action = 0`n", $utf8) }
     $entries = @(
         @{ Relative='DivaKaraoke\DivaKaraoke.dll'; Source=Join-Path $root 'artifacts\obs-filter-build\karaoke\DivaKaraoke.dll'; Public=$false },
-        @{ Relative='DivaKaraoke\DivaKaraoke.pdb'; Source=Join-Path $root 'artifacts\obs-filter-build\karaoke\DivaKaraoke.pdb'; Public=$false },
         @{ Relative='DivaKaraoke\docs\OBS_CONNECTOR.md'; Source=Join-Path $root 'docs\OBS_CONNECTOR.md'; Public=$false },
         @{ Relative='DivaObsRecorder\DivaObsRecorder.dll'; Source=Join-Path $root 'artifacts\obs-filter-build\recorder\DivaObsRecorder.dll'; Public=$true },
         @{ Relative='DivaObsRecorder\config.toml'; Source=Join-Path $root 'Source\recorder\config.toml'; Public=$true; Preserve=$true },

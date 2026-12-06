@@ -12,16 +12,20 @@ ObsManager& GetObsManager() {
 // 读取与旧配置隔离的开关，损坏配置保持默认关闭。
 void ObsManager::Load() {
     enabled = false;
+    showGui = true;
     autoRecord = false;
-    autoRecordGame = includeLoading = false; retentionPolicy = discardAction = 0;
+    autoRecordGame = includeLoading = false; pvRetentionPolicy = retentionPolicy = discardAction = 0;
     try {
         auto path = FullPathInDllFolder(L"obs-tools.toml");
         if (std::filesystem::exists(path)) {
             auto cfg = toml::parse(path);
             enabled = toml::find_or<bool>(cfg, "enabled", false);
+            showGui = toml::find_or<bool>(cfg, "show_gui", true);
             autoRecord = toml::find_or<bool>(cfg, "auto_record_pv", false);
             autoRecordGame = toml::find_or<bool>(cfg, "auto_record_game", false);
             includeLoading = toml::find_or<bool>(cfg, "include_loading", false);
+            pvRetentionPolicy = toml::find_or<int>(cfg, "pv_retention_policy", 0);
+            if (pvRetentionPolicy < 0 || pvRetentionPolicy > 2) pvRetentionPolicy = 0;
             retentionPolicy = toml::find_or<int>(cfg, "retention_policy", 0);
             discardAction = toml::find_or<int>(cfg, "discard_action", 0) == 1 ? 1 : 0;
             retrySplit = toml::find_or<int>(cfg, "retry_split", 0);
@@ -31,7 +35,8 @@ void ObsManager::Load() {
         }
     } catch (...) {
         enabled = autoRecord = autoRecordGame = includeLoading = false;
-        retentionPolicy = discardAction = 0;
+        showGui = true;
+        pvRetentionPolicy = retentionPolicy = discardAction = 0;
         status = "OBS 配置读取失败；联动保持关闭";
     }
 }
@@ -44,9 +49,12 @@ void ObsManager::Save() {
     if (out) {
         out << "# OBS 游戏内联动；认证密码由独立 Helper 管理\n"
             << "enabled = " << (enabled ? "true" : "false") << "\n"
+            << "show_gui = " << (showGui ? "true" : "false") << "\n"
             << "auto_record_pv = " << (autoRecord ? "true" : "false") << "\n"
             << "auto_record_game = " << (autoRecordGame ? "true" : "false") << "\n"
             << "include_loading = " << (includeLoading ? "true" : "false") << "\n"
+            << "# PV 保留策略：0=全部保留(含中途退出/切歌)，1=仅手动退出视为弃片(切歌保留)，2=仅播完整首保留(任何中断视为弃片)\n"
+            << "pv_retention_policy = " << pvRetentionPolicy << "\n"
             << "# 保留策略：0=打完整首(含CHEAP)，1=CLEAR，2=FC(PERFECT)，3=F0，4=全部保留(含失败/退出/重试)\n"
             << "retention_policy = " << retentionPolicy << "\n"
             << "# 弃片处理：0=移入子文件夹，1=直接删除\n"
@@ -66,6 +74,20 @@ void ObsManager::Save() {
 void ObsManager::SetKaraokeLinked(bool linked) {
     std::lock_guard<std::mutex> lifecycleLock(lifecycleGuard);
     karaokeLinked = linked;
+}
+
+bool ObsManager::ShowGui() {
+    std::lock_guard<std::mutex> lifecycleLock(lifecycleGuard);
+    return showGui;
+}
+
+void ObsManager::SetShowGui(bool show) {
+    std::lock_guard<std::mutex> lifecycleLock(lifecycleGuard);
+    if (!initialized) return;
+    const bool missing = !std::filesystem::exists(FullPathInDllFolder(L"obs-tools.toml"));
+    if (showGui == show && !missing) return;
+    showGui = show;
+    Save();
 }
 
 // 初始化后才允许后台线程运行。
@@ -113,7 +135,7 @@ void ObsManager::Publish() {
     // 旧局终态不能被丢弃；通信长期阻塞时停止接收新快照，心跳丢失交Helper安全收尾。
     if (outgoing.size() >= 64) { status = "OBS积压过多，请检查Helper；新录像已暂停"; return; }
     std::ostringstream out;
-    out << "v6 " << GetCurrentProcessId() << " " << session.epoch << " "
+    out << "v7 " << GetCurrentProcessId() << " " << session.epoch << " "
         << record << " " << (session.active ? 1 : 0)
         << " " << session.pvid << " " << testCounter << " " << (nonVocal ? 1 : 0) << " ";
     const char* digits = "0123456789abcdef";
@@ -175,6 +197,11 @@ void ObsManager::OnSongAudio(const std::string& path) {
         session.Finish(2);
         Publish();
     }
+    else if (!session.rhythm && session.began && !session.finished) {
+        const bool naturalEnd = session.IsNaturalClockEnd(GetTickCount64());
+        session.FinishPv(naturalEnd, naturalEnd ? 0 : (session.paused ? 1 : 2));
+        Publish();
+    }
     else if (session.active) { session.active = session.prepared = false; Publish(); }
     session.OnSongLoaded();
     const bool supported = pvsel && static_cast<int>(pvsel->PVID) > 0 &&
@@ -197,7 +224,12 @@ void ObsManager::OnGameState(const char* state) {
     if (loadingEntry && continuing) return;
     if (loadingEntry && includeLoading && selected > 0 && pvsel &&
         (rhythm || pvsel->gameModeIndex == 0x0101 || pvsel->gameModeIndex == 0x010101)) {
-        if (session.active) {
+        if (!session.rhythm && session.began && !session.finished) {
+            const bool naturalEnd = session.IsNaturalClockEnd(GetTickCount64());
+            session.FinishPv(naturalEnd, naturalEnd ? 0 : (session.paused ? 1 : 2));
+            Publish();
+        }
+        else if (session.active) {
             if (session.rhythm) session.Finish(1); else session.active = session.prepared = false;
             Publish();
         }
@@ -207,9 +239,23 @@ void ObsManager::OnGameState(const char* state) {
     if (prepare && !continuing && session.rhythm && session.began && !session.finished) {
         session.Finish(2); Publish();
     }
+    if (!session.rhythm && session.began && !session.finished) {
+        if (strcmp(state, "GameResultTask") == 0) {
+            session.FinishPv(true, 0); Publish();
+        }
+        else if ((loadingEntry || prepare) && !continuing) {
+            const bool naturalEnd = session.IsNaturalClockEnd(GetTickCount64());
+            session.FinishPv(naturalEnd, naturalEnd ? 0 : (session.paused ? 1 : 2)); Publish();
+        }
+        else if (ObsPvSession::IsEndState(state)) {
+            const bool naturalEnd = session.IsNaturalClockEnd(GetTickCount64());
+            session.FinishPv(naturalEnd, naturalEnd ? 0 : 1); Publish();
+        }
+    }
     session.OnState(state, pvsel ? static_cast<int>(pvsel->PVID) : -1, rhythm);
     if (prepare && !continuing) {
-        session.policy = retentionPolicy;
+        session.policy = session.rhythm ? retentionPolicy : pvRetentionPolicy;
+        session.discardAction = discardAction;
         session.difficulty = pvsel ? static_cast<int>(pvsel->diff) : -1;
         session.edition = pvsel && pvsel->diffEx ? 1 : 0;
     }
@@ -225,7 +271,8 @@ void ObsManager::OnGameState(const char* state) {
 // 开局只冻结设置和曲目身份，加载阶段不借用上一首等待画面标题或未应用的伴奏状态。
 void ObsManager::FreezeAttempt(bool loading) {
     session.armedAtStart = enabled && (session.rhythm ? autoRecordGame : autoRecord) && HelperOnline();
-    session.policy = retentionPolicy; session.discardAction = discardAction;
+    session.policy = session.rhythm ? retentionPolicy : pvRetentionPolicy;
+    session.discardAction = discardAction;
     session.difficulty = pvsel ? static_cast<int>(pvsel->diff) : -1;
     session.edition = pvsel && pvsel->diffEx ? 1 : 0;
     nonVocal = loading ? false : NonVocalManager_Inst.IsNonVocalApplied();
@@ -281,6 +328,7 @@ void ObsManager::OnFrame() {
     const auto oldEpoch = session.epoch;
     const bool wasActive = session.active;
     const bool hadPlayback = session.playbackStarted;
+    const auto tick = GetTickCount64();
     // 没有歌曲重载通知的时钟重置也必须先提交旧局弃片终态。
     const float now = playbackStatus ? playbackStatus->currentPlaybackTime : -1.0f;
     const bool playing = playbackStatus2 && playbackStatus2->isPlaying;
@@ -291,9 +339,23 @@ void ObsManager::OnFrame() {
         session.Finish(1); Publish(); session.OnSongLoaded();
     }
     if (session.rhythm && session.active && !session.loadingHold && !viewer && !session.resultSeen) { session.Finish(1); Publish(); }
+    if (!session.rhythm && session.active && !session.finished) {
+        if (session.playbackStarted && playing && now <= 1.0f && session.previousTime > 2.0f) {
+            const bool naturalEnd = session.IsNaturalClockEnd(tick);
+            session.FinishPv(naturalEnd, naturalEnd ? 0 : (session.paused ? 1 : 2)); Publish(); session.OnSongLoaded();
+        }
+        else if (viewer && static_cast<int>(pvsel->PVID) != session.pvid) {
+            const bool naturalEnd = session.IsNaturalClockEnd(tick);
+            session.FinishPv(naturalEnd, naturalEnd ? 0 : (session.paused ? 1 : 2)); Publish(); session.OnSongLoaded();
+        }
+        else if (!session.loadingHold && !viewer) {
+            const bool naturalEnd = session.IsNaturalClockEnd(tick);
+            session.FinishPv(naturalEnd, naturalEnd ? 0 : 1); Publish();
+        }
+    }
     session.OnFrame(viewer, viewer ? static_cast<int>(pvsel->PVID) : -1,
         playbackStatus2 && playbackStatus2->isPlaying,
-        now);
+        now, tick);
     if (session.epoch != oldEpoch) Trace("曲目变化或回到开头");
     if (!wasActive && session.active) {
         FreezeAttempt(false);
@@ -309,7 +371,6 @@ void ObsManager::OnFrame() {
         if (title.size() > 1000) title.clear();
         Trace("加载结束，同一录像继续播放");
     }
-    const auto tick = GetTickCount64();
     if (enabled && tick - lastSampleTick >= 1000) {
         lastSampleTick = tick;
         Trace("每秒采样");
@@ -369,9 +430,9 @@ void ObsManager::Worker() {
         if (queued || current != previous || now - last >= std::chrono::seconds(1)) {
             const std::string reply = Exchange(current);
             { std::lock_guard<std::mutex> lock(guard); status = reply;
-                if (reply.rfind("v6ok ", 0) == 0) {
+                if (reply.rfind("v7ok ", 0) == 0 || reply.rfind("v6ok ", 0) == 0) {
                     helperSeenTick = GetTickCount64();
-                    // v6回复为「v6ok 序号 R剩余精修段数 状态」。
+                    // v7/v6回复为「v7ok 序号 R剩余精修段数 状态」。
                     auto text = reply.find(' ', 5);
                     if (text != std::string::npos && reply.compare(text + 1, 1, "R") == 0) {
                         const auto end = reply.find(' ', text + 1);
@@ -381,7 +442,7 @@ void ObsManager::Worker() {
                     if (text != std::string::npos) status = reply.substr(text + 1);
                 }
                 if (queued && !outgoing.empty() && outgoing.front() == current) {
-                    bool acknowledged = current.rfind("v6 ", 0) != 0;
+                    bool acknowledged = current.rfind("v7 ", 0) != 0 && current.rfind("v6 ", 0) != 0;
                     if (!acknowledged) {
                         std::istringstream packet(current), ack(reply);
                         std::string word;
@@ -389,7 +450,7 @@ void ObsManager::Worker() {
                         for (int i = 0; i < 9; ++i) packet >> word;
                         packet >> sent;
                         ack >> word >> received;
-                        acknowledged = word == "v6ok" && received == sent;
+                        acknowledged = (word == "v7ok" || word == "v6ok") && received == sent;
                     }
                     if (acknowledged) outgoing.pop_front(); else retry = true;
                 }
@@ -405,6 +466,106 @@ void ObsManager::Worker() {
     }
 }
 
+namespace {
+static void ShowTooltip(const char* text) {
+    if (!text || !*text || ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopup)) return;
+    ImGui::BeginTooltip();
+    ImGui::PushTextWrapPos(ImGui::GetFontSize() * 24.0f);
+    ImGui::TextUnformatted(text);
+    ImGui::PopTextWrapPos();
+    ImGui::EndTooltip();
+}
+
+static void DrawDottedUnderline(ImVec2 min, ImVec2 max, ImU32 color) {
+    const float y = max.y - ImGui::GetStyle().FramePadding.y + 1.0f;
+    auto* drawList = ImGui::GetWindowDrawList();
+    for (float x = min.x; x < max.x; x += 5.0f) {
+        drawList->AddLine(ImVec2(x, y), ImVec2((std::min)(x + 2.0f, max.x), y), color, 1.0f);
+    }
+}
+
+static bool DrawHelpBadge(ImVec2 center, float radius) {
+    const ImVec2 bMin(center.x - radius, center.y - radius);
+    const ImVec2 bMax(center.x + radius, center.y + radius);
+    const bool hovered = !ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopup) && ImGui::IsMouseHoveringRect(bMin, bMax);
+    const ImU32 col = ImGui::GetColorU32(hovered ? ImGuiCol_Text : ImGuiCol_TextDisabled, hovered ? 0.95f : 0.70f);
+    auto* drawList = ImGui::GetWindowDrawList();
+    drawList->AddCircle(center, radius, col, 20, 1.0f);
+    const float qSize = ImGui::GetFontSize() * 0.78f;
+    const ImVec2 qDims = ImGui::GetFont()->CalcTextSizeA(qSize, FLT_MAX, 0.0f, "?");
+    drawList->AddText(ImGui::GetFont(), qSize,
+        ImVec2(center.x - qDims.x * 0.5f, center.y - qDims.y * 0.5f - 0.5f), col, "?");
+    return hovered;
+}
+
+// ImGui 1.88 没有 AutoResizeY Child，使用 Group + 边框绘制实现自适应高度分组框。
+struct ObsGroupBox {
+    float width = 0.0f;
+    static constexpr float padX = 8.0f;
+    static constexpr float padY = 6.0f;
+
+    explicit ObsGroupBox(const char* title, const char* tooltip = nullptr) {
+        ImGui::Spacing();
+        ImGui::BeginGroup();
+        ImGui::PushID(title);
+        width = (std::max)(120.0f, ImGui::GetContentRegionAvail().x);
+        const float boxLeft = ImGui::GetCursorScreenPos().x;
+        ImGui::Dummy(ImVec2(width, padY));
+        ImGui::Indent(padX);
+        const float inner = (std::max)(120.0f, width - padX * 2.0f);
+        ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + inner);
+        ImGui::TextColored(ImVec4(0.78f, 0.88f, 1.0f, 1.0f), "%s", title);
+        const ImVec2 tMin = ImGui::GetItemRectMin();
+        const ImVec2 tMax = ImGui::GetItemRectMax();
+        bool hovered = ImGui::IsItemHovered();
+        if (tooltip && *tooltip) {
+            constexpr float radius = 8.0f;
+            const ImVec2 badgeCenter(boxLeft + width - padX - radius, (tMin.y + tMax.y) * 0.5f);
+            if (DrawHelpBadge(badgeCenter, radius)) hovered = true;
+        }
+        if (hovered && tooltip && *tooltip) ShowTooltip(tooltip);
+        const float lineY = ImGui::GetCursorScreenPos().y + 1.0f;
+        ImGui::GetWindowDrawList()->AddLine(
+            ImVec2(boxLeft + padX, lineY), ImVec2(boxLeft + width - padX, lineY),
+            ImGui::GetColorU32(ImGuiCol_Separator), 1.0f);
+        ImGui::Dummy(ImVec2(0.0f, 4.0f));
+    }
+
+    ~ObsGroupBox() {
+        ImGui::PopTextWrapPos();
+        ImGui::Unindent(padX);
+        ImGui::Dummy(ImVec2(width, padY));
+        ImGui::PopID();
+        ImGui::EndGroup();
+        ImGui::GetWindowDrawList()->AddRect(
+            ImGui::GetItemRectMin(), ImGui::GetItemRectMax(),
+            ImGui::GetColorU32(ImGuiCol_Border), 4.0f, 0, 1.0f);
+        ImGui::Spacing();
+    }
+};
+
+// 标签在左（带淡灰虚线提示）、下拉框在右，悬停标签或选框弹出说明。
+static bool LabeledCombo(const char* label, const char* id, int* current, const char* items, const char* tooltip = nullptr, float rightMargin = 0.0f) {
+    const float startX = ImGui::GetCursorPosX();
+    const float avail = ImGui::GetContentRegionAvail().x - rightMargin;
+    const float labelCol = (std::max)(148.0f, ImGui::CalcTextSize(label).x + 12.0f);
+    ImGui::AlignTextToFramePadding();
+    ImGui::TextUnformatted(label);
+    bool hovered = ImGui::IsItemHovered();
+    if (tooltip && *tooltip) {
+        DrawDottedUnderline(ImGui::GetItemRectMin(), ImGui::GetItemRectMax(),
+            ImGui::GetColorU32(ImGuiCol_TextDisabled, hovered ? 0.90f : 0.55f));
+    }
+    ImGui::SameLine();
+    ImGui::SetCursorPosX(startX + labelCol);
+    ImGui::SetNextItemWidth((std::max)(120.0f, avail - labelCol));
+    const bool changed = ImGui::Combo(id, current, items);
+    if (ImGui::IsItemHovered()) hovered = true;
+    if (hovered && tooltip && *tooltip) ShowTooltip(tooltip);
+    return changed;
+}
+} // namespace
+
 // 联动与自动录制分别可关闭；关闭时停止本功能拥有的录制。
 void ObsManager::OnImGUI() {
     std::lock_guard<std::mutex> lifecycleLock(lifecycleGuard);
@@ -412,37 +573,57 @@ void ObsManager::OnImGUI() {
     ImGui::TextUnformatted("OBS 录制");
     bool changed = ImGui::Checkbox("启用 OBS 联动", &enabled);
     changed = ImGui::Checkbox("录制加载画面（PV与游戏共用）", &includeLoading) || changed;
-    changed = ImGui::Checkbox("PV / 播放列表自动录制（持续待命）", &autoRecord) || changed;
-    changed = ImGui::Checkbox("游戏自动录制", &autoRecordGame) || changed;
-    if (autoRecordGame) {
-        // 下拉按从宽到严显示，配置值沿用旧编号，已保存的选择升级后含义不变。
-        static const int order[] = { 4, 0, 1, 2, 3 };
-        static const char* hints[] = {
-            "保留：打完整首的录像，包括达成率未到通关线的NOT CLEAR。丢弃：FAILED、中途退出、重试。",
-            "保留：达成率到通关线的录像（STANDARD及以上）。丢弃：NOT CLEAR、FAILED、中途退出、重试。",
-            "保留：PERFECT且SAFE/SAD/WORST为0。丢弃：其余所有录像。",
-            "保留：FC且FINE为0。丢弃：其余所有录像。",
-            "保留每一局录像，包括FAILED、中途退出和重试，文件名标注实际结果。" };
-        int shown = 0;
-        while (shown < 4 && order[shown] != retentionPolicy) ++shown;
-        if (ImGui::Combo("录像保留条件", &shown, "全部保留（含失败/退出/重试）\0打完整首（含未通关）\0通关（CLEAR）\0全连（FC）\0零FINE（F0）\0")) {
-            retentionPolicy = order[shown]; changed = true;
+    changed = LabeledCombo("弃片处理方式", "##discard_action", &discardAction, "移入弃片文件夹\0直接删除（不可恢复）\0",
+        "对PV与游戏产生的所有弃片生效；\n移入弃片文件夹：移至 OBS弃片 子目录；\n直接删除：永久删除，不可恢复。\n异常录像始终进入待检查，不会被自动删除。") || changed;
+
+    {
+        ObsGroupBox pvGroup("PV / 播放列表录制", "独立时只用曲名；联动卡拉OK时附加Vocal状态。设置从下一首生效。");
+        changed = ImGui::Checkbox("PV / 播放列表自动录制（持续待命）", &autoRecord) || changed;
+        if (autoRecord) {
+            static const char* pvHints[] = {
+                "保留：开始播放后的每一首PV，包括中途手动退出和列表切歌。",
+                "保留：自然播完或列表切歌（含手动切歌）的PV。\n丢弃：中途暂停后退出或重开等手动中断操作。",
+                "保留：完整播完一首的PV（含单曲结束及播放列表自然播完）。\n丢弃：任何中途退出、切歌或重播中断。" };
+            if (LabeledCombo("PV 录像保留条件", "##pv_retention_policy", &pvRetentionPolicy,
+                "全部保留（含中途退出/切歌）\0仅手动退出视为弃片（切歌保留）\0仅播完整首保留（任何中断视为弃片）\0",
+                pvHints[pvRetentionPolicy], ObsGroupBox::padX)) {
+                changed = true;
+            }
         }
-        ImGui::TextWrapped("%s", hints[retentionPolicy]);
-        if (retentionPolicy != 4)
-            changed = ImGui::Combo("弃片处理方式", &discardAction, "移入弃片文件夹\0直接删除（不可恢复）\0") || changed;
-        if (!nativeScore.Supported()) ImGui::TextWrapped("当前版本无法确认成绩；完成的录像将进入待检查。");
-        changed = ImGui::Combo("重试切分", &retrySplit, "快速（新一局开头带约1秒重试画面）\0精确（离开曲目后精修开头）\0直接重录（停录再开）\0") || changed;
-        static const char* splitHints[] = {
-            "快速：重试时录像不停，离开后把整段无损切成每局一个文件，几秒完成。切分要用ffmpeg；没有时自动改为直接重录。",
-            "精确：先快速切分，离开曲目后用显卡重新编码新一局开头，约8倍实时；新一首开始录制时自动暂停，录完继续。需要ffmpeg。",
-            "直接重录：重试时停止旧录像、立刻开始新录像，不需要ffmpeg；新一局开头约少0.35秒。" };
-        ImGui::TextWrapped("%s", splitHints[retrySplit]);
-        if (retrySplit == 1 || refinePending > 0)
-            changed = ImGui::Checkbox("不录制时在游戏内显示精修进度", &refineOverlay) || changed;
-        ImGui::TextWrapped(retentionPolicy == 4 ? "成绩读不出等异常录像进入待检查。设置从下一局生效。" :
-            "成绩读不出等异常录像进入待检查。离开结算画面时停录，重试时连续录制。设置从下一局生效。");
     }
+
+    {
+        ObsGroupBox gameGroup("游戏录制", "按实际结果命名，不使用Vocal后缀。成绩读不出等异常录像进入待检查；离开结算画面时停录，重试时连续录制。设置从下一局生效。");
+        changed = ImGui::Checkbox("游戏自动录制", &autoRecordGame) || changed;
+        if (autoRecordGame) {
+            // 下拉按从宽到严显示，配置值沿用旧编号，已保存的选择升级后含义不变。
+            static const int order[] = { 4, 0, 1, 2, 3 };
+            static const char* hints[] = {
+                "保留：打完整首的录像，包括达成率未到通关线的NOT CLEAR。\n丢弃：FAILED、中途退出、重试。",
+                "保留：达成率到通关线的录像（STANDARD及以上）。\n丢弃：NOT CLEAR、FAILED、中途退出、重试。",
+                "保留：PERFECT且SAFE/SAD/WORST为0。\n丢弃：其余所有录像。",
+                "保留：FC且FINE为0。\n丢弃：其余所有录像。",
+                "保留：每一局录像，包括FAILED、中途退出和重试，文件名标注实际结果。" };
+            int shown = 0;
+            while (shown < 4 && order[shown] != retentionPolicy) ++shown;
+            if (LabeledCombo("录像保留条件", "##retention_policy", &shown,
+                "全部保留（含失败/退出/重试）\0打完整首（含未通关）\0通关（CLEAR）\0全连（FC）\0零FINE（F0）\0",
+                hints[retentionPolicy], ObsGroupBox::padX)) {
+                retentionPolicy = order[shown]; changed = true;
+            }
+            if (!nativeScore.Supported()) ImGui::TextUnformatted("当前版本无法确认成绩；完成的录像将进入待检查。");
+            static const char* splitHints[] = {
+                "快速：重试时录像不停，离开后把整段无损切成每局一个文件，几秒完成。切分要用ffmpeg；没有时自动改为直接重录。",
+                "精确：先快速切分，离开曲目后用显卡重新编码新一局开头，约8倍实时；新一首开始录制时自动暂停，录完继续。需要ffmpeg。",
+                "直接重录：重试时停止旧录像、立刻开始新录像，不需要ffmpeg；新一局开头约少0.35秒。" };
+            changed = LabeledCombo("重试切分", "##retry_split", &retrySplit,
+                "快速（新一局开头带约1秒重试画面）\0精确（离开曲目后精修开头）\0直接重录（停录再开）\0",
+                splitHints[retrySplit], ObsGroupBox::padX) || changed;
+            if (retrySplit == 1 || refinePending > 0)
+                changed = ImGui::Checkbox("不录制时在游戏内显示精修进度", &refineOverlay) || changed;
+        }
+    }
+
     if (changed) {
         Save();
         Publish();
@@ -450,7 +631,6 @@ void ObsManager::OnImGUI() {
     }
     if (enabled && session.began && !session.armedAtStart && (session.rhythm ? autoRecordGame : autoRecord))
         ImGui::TextWrapped(HelperOnline() ? "本首开始时未开启录制，从下一首生效。" : "本首开始时录制助手未连接，从下一首生效。");
-    ImGui::TextUnformatted("设置已启用自动保存");
     if (ImGui::Button("测试 OBS 连接")) { ++testCounter; Publish(); EnsureWorker(); }
     std::string current;
     { std::lock_guard<std::mutex> lock(guard); current = status; }
@@ -458,9 +638,7 @@ void ObsManager::OnImGUI() {
     int pending = 0;
     { std::lock_guard<std::mutex> lock(guard); pending = refinePending; }
     if (pending > 0) ImGui::TextWrapped("录像精修：剩余 %d 段（录制时自动暂停）", pending);
-    ImGui::TextWrapped("PV：独立时只用曲名；联动卡拉OK时附加Vocal状态。");
-    ImGui::TextWrapped("游戏：按实际结果命名，不使用Vocal后缀。");
-    ImGui::TextUnformatted("设置和窗口位置自动保存。");
+    ImGui::TextDisabled("设置和窗口位置自动保存。");
 }
 
 // 只在不录制时显示：OBS游戏采集会录进屏幕上的一切，进入加载或播放的同一帧就不再绘制。

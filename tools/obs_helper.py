@@ -299,6 +299,28 @@ class Refiner:
             process.terminate()
 
 
+# Windows 下查询游戏进程是否已退出；权限不足(5)保守返回 False，避免误停录像。
+def process_exited(pid):
+    if os.name != "nt" or not pid or pid <= 0:
+        return False
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+    kernel.OpenProcess.restype = wintypes.HANDLE
+    kernel.GetExitCodeProcess.argtypes = [wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD)]
+    kernel.GetExitCodeProcess.restype = wintypes.BOOL
+    kernel.CloseHandle.argtypes = [wintypes.HANDLE]
+    ctypes.set_last_error(0)
+    handle = kernel.OpenProcess(0x1000, False, int(pid))
+    if not handle:
+        return ctypes.get_last_error() == 87
+    try:
+        code = wintypes.DWORD()
+        ok = kernel.GetExitCodeProcess(handle, ctypes.byref(code))
+        return bool(ok and code.value != 259)
+    finally:
+        kernel.CloseHandle(handle)
+
+
 class RecordingController:
     """只控制成功 StartRecord 的本会话；失败、丢响应、重连均不猜测所有权。"""
 
@@ -323,6 +345,8 @@ class RecordingController:
         self.filter_incoming = None
         self.owner_expected = None
         self.last_sequence = {}
+        self.last_client = None
+        self.pid_exited = None
         # 上一段录像停止的起止时刻；下一段确认开始后写入切换耗时，用于定位重试时开头丢失的时间。
         self.switch_timing = None
         # 重试续录：有ffmpeg时重试不停录，chain记录同一OBS录像里每局的key与起点毫秒，最终停录后一次切开。
@@ -588,10 +612,15 @@ class RecordingController:
                     self.status += "；正在后台切分重试录像"
                 elif context:
                     if saved:
-                        self.status += "；" + self.archive.finish(token, context, expected, saved)
+                        outcome = self.archive.finish(token, context, expected, saved)
                         record = self.archive.records.get(":".join(map(str, token)), {})
-                        if record.get("finalPath"):
-                            self.status += "；最终文件：" + record["finalPath"]
+                        title_stem = context.get("final_title_stem") or (expected or {}).get("title_stem") or Path(saved).stem
+                        if record.get("state") == "deleted":
+                            self.status = f"录制已停止，继续待命；已直接删除弃片：{title_stem}"
+                        elif record.get("finalPath"):
+                            self.status = f"录制已停止，继续待命；{outcome}：{record['finalPath']}"
+                        else:
+                            self.status = f"录制已停止，继续待命；{outcome}；文件：{saved}"
                         self.log(self.status)
                     else:
                         self.archive.update(token, state="review", reason="StopRecord未返回outputPath")
@@ -614,6 +643,10 @@ class RecordingController:
         with self.lock:
             self.last_heartbeat = self.clock()
             sequence_key = (pid, launch_id)
+            if self.last_client != sequence_key:
+                if self.last_client is not None and not active and self.owner is None:
+                    self.status = "Helper 已连接；待命中"
+                self.last_client = sequence_key
             if sequence <= self.last_sequence.get(sequence_key, -1):
                 if sequence == self.last_sequence.get(sequence_key) and self.current == (pid, epoch, pvid):
                     return self.process(pid, epoch, enabled, active, pvid, test_counter, title, non_vocal)
@@ -680,6 +713,8 @@ class RecordingController:
                 began = time.monotonic() if self.owner is not None else None
                 self.stop_owned()
                 self.switch_timing = (began, time.monotonic()) if began is not None else None
+                if self.current is not None and self.current[0] != pid and not active and self.owner is None:
+                    self.status = "Helper 已连接；待命中"
                 self.current = token
                 self.attempted = None
             if self.test_counter != (pid, test_counter):
@@ -766,10 +801,22 @@ class RecordingController:
             # 重试后迟迟没有新一局接上（取消或游戏异常），按普通结束停录并切分已有各局。
             if self.retry_hold and self.clock() > self.retry_hold["deadline"]:
                 self.stop_owned()
+            tracked_pid = (self.owner[0] if self.owner is not None else
+                           (self.last_client[0] if self.last_client is not None else
+                            (self.current[0] if self.current is not None else None)))
+            if (self.owner is not None or self.last_heartbeat is not None) and self.pid_exited and tracked_pid and self.pid_exited(tracked_pid):
+                if self.owner is not None:
+                    self.log(f"检测到游戏进程({tracked_pid})已退出，立即停止本功能录制")
+                    self.stop_owned()
+                self.restore_template()
+                self.last_heartbeat = None
+                self.status = "Helper 就绪；等待游戏连接"
+                return
             if self.last_heartbeat is not None and self.clock() - self.last_heartbeat > 8:
                 self.stop_owned()
                 self.restore_template()
                 self.last_heartbeat = None
+                self.status = "Helper 就绪；等待游戏连接"
 
     # Helper 正常退出时尽力完成本功能录制收尾。
     def shutdown(self):
@@ -811,39 +858,42 @@ def serve_pipe(controller, stopping):
                     parts = buffer.raw[:count.value].decode("ascii").strip().split()
                     if not ((len(parts) == 7 and parts[0] == "v1") or (len(parts) == 9 and parts[0] == "v2") or
                             (len(parts) == 26 and parts[0] == "v3") or (len(parts) == 28 and parts[0] == "v4") or
-                            (len(parts) == 29 and parts[0] == "v5") or (len(parts) == 30 and parts[0] == "v6")):
+                            (len(parts) == 29 and parts[0] == "v5") or (len(parts) == 30 and parts[0] in ("v6", "v7"))):
                         raise ValueError()
                     pid, epoch, enabled, active, pvid, test = map(int, parts[1:7])
                     if pid <= 0 or epoch < 0 or enabled not in (0, 1) or active not in (0, 1):
                         raise ValueError()
                     title, non_vocal = "", False
-                    if parts[0] in ("v2", "v3", "v4", "v5", "v6"):
+                    if parts[0] in ("v2", "v3", "v4", "v5", "v6", "v7"):
                         if parts[7] not in ("0", "1"):
                             raise ValueError()
                         title = "" if parts[8] == "-" else bytes.fromhex(parts[8]).decode("utf-8")
                         non_vocal = parts[7] == "1"
-                    if parts[0] in ("v3", "v4", "v5", "v6"):
+                    if parts[0] in ("v3", "v4", "v5", "v6", "v7"):
                         sequence = int(parts[9])
                         naming_mode = 2 if parts[0] == "v3" else int(parts[26])
                         end_reason = 0 if parts[0] == "v3" else int(parts[27])
-                        ready = int(parts[28]) if parts[0] in ("v5", "v6") else 1
-                        # v6末字段为重试切分方式：0快速、1精确、2直接重录。
-                        refine = int(parts[29]) if parts[0] == "v6" else 0
+                        ready = int(parts[28]) if parts[0] in ("v5", "v6", "v7") else 1
+                        # v6/v7末字段为重试切分方式：0快速、1精确、2直接重录。
+                        refine = int(parts[29]) if parts[0] in ("v6", "v7") else 0
                         if ready not in (0, 1) or refine not in (0, 1, 2):
                             raise ValueError("无效的播放确认字段")
                         if sequence < 1 or naming_mode not in (0, 1, 2) or end_reason not in (0, 1, 2):
                             raise ValueError("无效attempt身份")
-                        if naming_mode == 2 or (parts[0] in ("v5", "v6") and epoch >= 1 and pvid >= 1):
+                        if naming_mode == 2 or (parts[0] in ("v5", "v6", "v7") and epoch >= 1 and pvid >= 1):
                             if epoch < 1 or pvid < 1:
                                 raise ValueError("无效游戏attempt身份")
+                            values = list(map(int, parts[10:23]))
+                            if naming_mode != 2 and parts[0] != "v7":
+                                values[2] = 0
                             reply = controller.process_filtered(pid, epoch, bool(enabled), bool(active), pvid, test,
-                                title, non_vocal if naming_mode == 1 else None, sequence, list(map(int, parts[10:23])),
+                                title, non_vocal if naming_mode == 1 else None, sequence, values,
                                 int(parts[23]), int(parts[24]), int(parts[25]), end_reason, naming_mode, bool(ready), refine)
                         else:
                             reply = controller.process(pid, epoch, bool(enabled), bool(active), pvid, test,
                                 title, non_vocal if naming_mode == 1 else None)
-                        # v6回复多带剩余精修段数，游戏据此显示面板状态与不录制时的角落提示。
-                        reply = f"{parts[0]}ok {sequence} " + (f"R{controller.refiner.pending()} " if parts[0] == "v6" else "") + reply
+                        # v6/v7回复多带剩余精修段数，游戏据此显示面板状态与不录制时的角落提示。
+                        reply = f"{parts[0]}ok {sequence} " + (f"R{controller.refiner.pending()} " if parts[0] in ("v6", "v7") else "") + reply
                     else:
                         reply = controller.process(pid, epoch, bool(enabled), bool(active), pvid, test, title, non_vocal)
                 except Exception:
@@ -919,6 +969,7 @@ def main():
         kernel.CloseHandle(instance)
         return 1
     controller.ffmpeg = find_ffmpeg()
+    controller.pid_exited = process_exited
     lead = json.loads(args.config.read_text(encoding="utf-8")).get("refine_lead_seconds")
     if isinstance(lead, (int, float)) and 0 <= lead <= 1:
         controller.refine_lead = float(lead)

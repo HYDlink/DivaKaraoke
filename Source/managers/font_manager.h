@@ -32,6 +32,11 @@ public:
     int strokeSize;
     // 相对于 1080p 的歌词字体图集缩放倍率；界面字体不随此倍率变化。
     float lyricAtlasScale = 1.0f;
+    // 最近一次构建的图集尺寸与实际光栅化字号（超限时自动降采样保护，防止 DX11 纹理创建失败）。
+    int lastAtlasWidth = 0;
+    int lastAtlasHeight = 0;
+    float lastAtlasRasterSize = 0.0f;
+    bool atlasDownsampled = false;
     bool showGUI = true;
     void Init(Config& cfg);
 

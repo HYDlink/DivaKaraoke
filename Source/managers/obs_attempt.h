@@ -29,3 +29,15 @@ inline ObsDisposition EvaluateObsResult(const ObsAttemptResult& r, int policy) {
     if (policy == 3) return perfect && r.fine == 0 ? ObsDisposition::Keep : ObsDisposition::Discard;
     return ObsDisposition::Review;
 }
+
+// PV 录像保留策略：0=全部保留(含中途退出/切歌)，1=仅手动退出视为弃片(切歌保留)，2=仅播完整首保留(任何中断视为弃片)。
+inline ObsDisposition EvaluateObsPvResult(int policy, bool completed, int endReason, bool playbackStarted) {
+    if (policy < 0 || policy > 2) return ObsDisposition::Review;
+    if (!playbackStarted) {
+        return (policy == 1 && endReason == 1) || (policy == 2 && (endReason == 1 || endReason == 2))
+            ? ObsDisposition::Discard : ObsDisposition::Review;
+    }
+    if (policy == 0 || completed) return ObsDisposition::Keep;
+    if (policy == 1) return endReason == 1 ? ObsDisposition::Discard : ObsDisposition::Keep;
+    return ObsDisposition::Discard;
+}

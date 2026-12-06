@@ -35,12 +35,30 @@ void FontManager::Init(Config& cfg) {
 
 Config& FontManager::FromConfig(Config& cfg) {
 	// Fonts should be available. If not, fallback values are used.
+	// 先按完整路径匹配，未命中时再按文件名兜底匹配，方便跨盘符/分享给他人直接使用。
+	bool matchedDefault = false;
+	bool matchedCharset = false;
+	const std::string wantDefaultNorm = NormalizeFontConfigPath(cfg.fontnameDefault);
+	const std::string wantCharsetNorm = NormalizeFontConfigPath(cfg.fontnameWithCharset);
 	for (int i = 0; i < fontsAvailable.size(); i++) {
-		if (NormalizeFontConfigPath(fontsAvailable[i]) == NormalizeFontConfigPath(cfg.fontnameDefault)) fontnameDefault = &fontsAvailable[i];
-		if (NormalizeFontConfigPath(fontsAvailable[i]) == NormalizeFontConfigPath(cfg.fontnameWithCharset)) fontnameWithCharset = &fontsAvailable[i];
+		const std::string availNorm = NormalizeFontConfigPath(fontsAvailable[i]);
+		if (availNorm == wantDefaultNorm) { fontnameDefault = &fontsAvailable[i]; matchedDefault = true; }
+		if (availNorm == wantCharsetNorm) { fontnameWithCharset = &fontsAvailable[i]; matchedCharset = true; }
 	}
-	// Font Styles
-	fontSize = (std::max)(10.0f, (std::min)(100.0f, cfg.fontSize));
+	if (!matchedDefault && !wantDefaultNorm.empty()) {
+		const std::string wantBase = FileNameFromPath(wantDefaultNorm);
+		for (int i = 0; i < fontsAvailable.size(); i++) {
+			if (FileNameFromPath(fontsAvailable[i]) == wantBase) { fontnameDefault = &fontsAvailable[i]; break; }
+		}
+	}
+	if (!matchedCharset && !wantCharsetNorm.empty()) {
+		const std::string wantBase = FileNameFromPath(wantCharsetNorm);
+		for (int i = 0; i < fontsAvailable.size(); i++) {
+			if (FileNameFromPath(fontsAvailable[i]) == wantBase) { fontnameWithCharset = &fontsAvailable[i]; break; }
+		}
+	}
+	// Font Styles（图集超限保护已兜底，可安全支持到 200 大字号）。
+	fontSize = (std::max)(10.0f, (std::min)(200.0f, cfg.fontSize));
 	// 限制界面字体图集尺寸，避免误设大字号后 DX11 无法创建字体纹理。
 	fontSizeImGui = (std::max)(10.0f, (std::min)(24.0f, cfg.fontSizeImGui));
 	isBold = cfg.isBold;
@@ -125,45 +143,8 @@ std::vector<std::string>& FontManager::RefreshFontList() {
 */
 void FontManager::RebuildFonts() {
 	ImGuiIO& io = ImGui::GetIO();
-	io.Fonts->Clear();
-	// Default font will still be usable
-	ImFontConfig config;
-	config.SizePixels = fontSizeImGui;
-	io.Fonts->AddFontDefault(&config);
-	// 新增中文工具面板使用系统雅黑字形，只合并到固定字号的界面字体。
-	if (std::filesystem::exists(L"C:\\Windows\\Fonts\\msyh.ttc")) {
-		ImFontConfig uiConfig;
-		uiConfig.MergeMode = true;
-		// 常用中文范围不含所有工具文字，补齐两项模块的中文字符，避免显示问号。
-		ImFontGlyphRangesBuilder uiBuilder;
-		uiBuilder.AddText(u8"打歌自动录制并筛选保留策略全部完成通关弃片目录未知成绩或录像异常待检查后重试上一局独立结果开始时固定");
-		uiBuilder.AddRanges(io.Fonts->GetGlyphRangesChineseSimplifiedCommon());
-		uiBuilder.AddText(u8"逐行歌手颜色启用合唱柔和渐变关闭融合纯本曲标记未识别使用默认其他初音镜铃连巡填充描边已阴影恢复此保存重新读取即时预览包含四色上下取消整句横向");
-        uiBuilder.AddText(u8"实验逐字填唱口型时间真实发声精度未验证未解行保持整句渐变当前曲目可用");
-        uiBuilder.AddText(u8"可用行分散于全曲包含词组代理不代表前若干句连续可用上轨下轨第句整句渐变逐字关闭未匹配行尾随显示·/（）");
-		uiBuilder.AddText(u8"一下不与专丢中为主义乐事于交人仅仍以件会伴似体使例供依保信修停允先免入关具内再准凑出函分则初别到制前功加动化匹单即卸历原去及反发取受变口另只可台史号同名后听启周命和回因固在地址均坏基增声复外失奏始字存安完定实容密对将就尾局工已帧常并序应延建开异弃式当录径待心快态恢感戏成或户所才执找护拒拥择持损换接控提播支收改放效数整新无既旧时明是显暂曲更有期未本机束条来果查标校核检模次歌止此步段每求汇没法测消淡混游源点热然照版状狗独猜理生用由界留的益盖目相看真知码确示离秒程立等签管紧约级纳线终绑结绝继绪续编置而联能自菜行补装覆认许设证词试话语误请读调象败资赏赖起超足路跳身轨转载辑边过运进连迟退送适选逐通逻道避部都配释重量鉴错门闭限除隔静非音项频题驻验默" );
-		static ImVector<ImWchar> uiRanges;
-		uiBuilder.BuildRanges(&uiRanges);
-		io.Fonts->AddFontFromFileTTF("C:\\Windows\\Fonts\\msyh.ttc", fontSizeImGui,
-			&uiConfig, uiRanges.Data);
-
-	}
-	// Setting up styles
-	if (isBold) config.FontBuilderFlags |= ImGuiFreeTypeBuilderFlags_Bold;
-	if (isItalic) config.FontBuilderFlags |= ImGuiFreeTypeBuilderFlags_Oblique;
 	LOG(L"正在重建字体图集，请稍候。");
-	// 歌词图集按当前输出分辨率生成；ImGui 控制面板仍保持固定字号。
-	const float lyricAtlasFontSize = fontSize * lyricAtlasScale;
-	if (fontnameDefault) {
-		config.FontNo = ResolveFontFaceIndex(*fontnameDefault);
-		io.Fonts->AddFontFromFileTTF(
-			fontnameDefault->c_str(),
-			lyricAtlasFontSize,
-			&config, // Merge into this font.
-			io.Fonts->GetGlyphRangesDefault()
-		);
-		config.MergeMode = true;
-	}
+
 	ImVector<ImWchar> ranges;
 	ImFontGlyphRangesBuilder builder;
 	if (charset.size() > 0) {
@@ -176,18 +157,86 @@ void FontManager::RebuildFonts() {
 		builder.AddRanges(io.Fonts->GetGlyphRangesDefault());
 	}
 	builder.BuildRanges(&ranges);
-	if (fontnameWithCharset) {
-		config.FontNo = ResolveFontFaceIndex(*fontnameWithCharset);
-		font = io.Fonts->AddFontFromFileTTF(
-			fontnameWithCharset->c_str(),
-			lyricAtlasFontSize,
-			&config,
-			&ranges[0]
-		);
+
+	// 安全上限 8192px（远低于 DX11 16384 硬上限且限制显存占用），4K 大字号或多汉字时自动降采样图集，杜绝 CreateTexture2D 崩溃。
+	constexpr int kSafeMaxAtlasDim = 8192;
+	const float targetRasterSize = (std::max)(10.0f, fontSize * lyricAtlasScale);
+	auto tryBuildAtlas = [&](float rasterSize, int desiredWidth) -> bool {
+		io.Fonts->Clear();
+		io.Fonts->TexDesiredWidth = desiredWidth;
+		// Default font will still be usable
+		ImFontConfig config;
+		config.SizePixels = fontSizeImGui;
+		io.Fonts->AddFontDefault(&config);
+		// 新增中文工具面板使用系统雅黑字形，只合并到固定字号的界面字体。
+		if (std::filesystem::exists(L"C:\\Windows\\Fonts\\msyh.ttc")) {
+			ImFontConfig uiConfig;
+			uiConfig.MergeMode = true;
+			// 常用中文范围不含所有工具文字，补齐两项模块的中文字符，避免显示问号。
+			ImFontGlyphRangesBuilder uiBuilder;
+			uiBuilder.AddText(u8"打歌自动录制并筛选保留策略全部完成通关弃片目录未知成绩或录像异常待检查后重试上一局独立结果开始时固定");
+			uiBuilder.AddRanges(io.Fonts->GetGlyphRangesChineseSimplifiedCommon());
+			uiBuilder.AddText(u8"歌词置于谱面下方（实验）图集已自动降采样防崩溃");
+			uiBuilder.AddText(u8"逐行歌手颜色启用合唱柔和渐变关闭融合纯本曲标记未识别使用默认其他初音镜铃连巡填充描边已阴影恢复此保存重新读取即时预览包含四色上下取消整句横向");
+			uiBuilder.AddText(u8"实验逐字填唱口型时间真实发声精度未验证未解行保持整句渐变当前曲目可用");
+			uiBuilder.AddText(u8"可用行分散于全曲包含词组代理不代表前若干句连续可用上轨下轨第句整句渐变逐字关闭未匹配行尾随显示·/（）");
+			uiBuilder.AddText(u8"一下不与专丢中为主义乐事于交人仅仍以件会伴似体使例供依保信修停允先免入关具内再准凑出函分则初别到制前功加动化匹单即卸历原去及反发取受变口另只可台史号同名后听启周命和回因固在地址均坏基增声复外失奏始字存安完定实容密对将就尾局工已帧常并序应延建开异弃式当录径待心快态恢感戏成或户所才执找护拒拥择持损换接控提播支收改放效数整新无既旧时明是显暂曲更有期未本机束条来果查标校核检模次歌止此步段每求汇没法测消淡混游源点热然照版状狗独猜理生用由界留的益盖目相看真知码确示离秒程立等签管紧约级纳线终绑结绝继绪续编置而联能自菜行补装覆认许设证词试话语误请读调象败资赏赖起超足路跳身轨转载辑边过运进连迟退送适选逐通逻道避部都配释重量鉴错门闭限除隔静非音项频题驻验默" );
+			static ImVector<ImWchar> uiRanges;
+			uiBuilder.BuildRanges(&uiRanges);
+			io.Fonts->AddFontFromFileTTF("C:\\Windows\\Fonts\\msyh.ttc", fontSizeImGui,
+				&uiConfig, uiRanges.Data);
+		}
+		// Setting up styles
+		if (isBold) config.FontBuilderFlags |= ImGuiFreeTypeBuilderFlags_Bold;
+		if (isItalic) config.FontBuilderFlags |= ImGuiFreeTypeBuilderFlags_Oblique;
+		font = nullptr;
+		if (fontnameDefault) {
+			config.FontNo = ResolveFontFaceIndex(*fontnameDefault);
+			font = io.Fonts->AddFontFromFileTTF(
+				fontnameDefault->c_str(),
+				rasterSize,
+				&config, // Merge into this font.
+				io.Fonts->GetGlyphRangesDefault()
+			);
+			config.MergeMode = true;
+		}
+		if (fontnameWithCharset) {
+			config.FontNo = ResolveFontFaceIndex(*fontnameWithCharset);
+			font = io.Fonts->AddFontFromFileTTF(
+				fontnameWithCharset->c_str(),
+				rasterSize,
+				&config,
+				&ranges[0]
+			);
+		}
+		if (!io.Fonts->Build())
+			return false;
+		return io.Fonts->TexWidth > 0 && io.Fonts->TexHeight > 0 &&
+			io.Fonts->TexWidth <= kSafeMaxAtlasDim && io.Fonts->TexHeight <= kSafeMaxAtlasDim;
+	};
+
+	float usedRasterSize = targetRasterSize;
+	bool ok = tryBuildAtlas(usedRasterSize, 0);
+	if (!ok) {
+		// 先尝试拓宽到 8192 宽，尽量在不降采样字号的前提下装下全部字形。
+		ok = tryBuildAtlas(usedRasterSize, kSafeMaxAtlasDim);
 	}
-	io.Fonts->Build();
+	while (!ok && usedRasterSize > 16.0f) {
+		usedRasterSize = (std::max)(16.0f, usedRasterSize * 0.85f);
+		ok = tryBuildAtlas(usedRasterSize, kSafeMaxAtlasDim);
+	}
+	lastAtlasWidth = io.Fonts->TexWidth;
+	lastAtlasHeight = io.Fonts->TexHeight;
+	lastAtlasRasterSize = usedRasterSize;
+	atlasDownsampled = (usedRasterSize + 0.5f < targetRasterSize);
 	++atlasRevision;
-	LOG(L"字体图集重建完成。");
+	if (atlasDownsampled) {
+		LOG(L"字体图集超限已自动降采样：目标 %.1fpx -> 实际 %.1fpx，图集 %dx%d。",
+			targetRasterSize, usedRasterSize, lastAtlasWidth, lastAtlasHeight);
+	}
+	else {
+		LOG(L"字体图集重建完成（%dx%d，%.1fpx）。", lastAtlasWidth, lastAtlasHeight, usedRasterSize);
+	}
 }
 
 /* 以 1080p 为基准确定歌词物理字号，分辨率改变时安排下一帧重建高分辨率图集。 */
@@ -257,8 +306,15 @@ void FontManager::OnImGUI() {
 	}
 	if (ImGui::Button("Refresh List")) RefreshFontList();
 	ImGui::Text("Font Size");
-	ImGui::TextColored(ImVec4(1.0f, 0.0f, 0.0f, 1.0f), "WARNING : Going for a large font size might crash the texture creation procedure!");
-	ImGui::SliderFloat("Font Size", &fontSize, 10, 100, "%.1f");
+	if (lastAtlasWidth > 0 && lastAtlasHeight > 0) {
+		if (atlasDownsampled) {
+			ImGui::TextColored(ImVec4(1.0f, 0.85f, 0.25f, 1.0f), u8"图集已自动降采样防崩溃：%dx%d（%.0fpx）", lastAtlasWidth, lastAtlasHeight, lastAtlasRasterSize);
+		}
+		else {
+			ImGui::TextDisabled("Atlas: %dx%d (%.0fpx)", lastAtlasWidth, lastAtlasHeight, lastAtlasRasterSize);
+		}
+	}
+	ImGui::SliderFloat("Font Size", &fontSize, 10, 200, "%.1f");
 	ImGui::SliderFloat("ImGui Font Size", &fontSizeImGui, 10, 24, "%.1f");
 	ImGui::SliderInt("Stroke Size", &strokeSize, 0, 10);
 

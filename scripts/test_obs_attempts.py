@@ -7,7 +7,7 @@ import time
 import test_obs_helper as fixtures
 
 helper = fixtures.helper
-from obs_attempts import AttemptArchive, disposition
+from obs_attempts import AttemptArchive, disposition, pv_disposition
 
 
 # 构造合法但完全隔离的结算样本，不伪造游戏成绩。
@@ -411,10 +411,13 @@ def test_v3_pipe(protocol="v3", naming_mode=2):
                 break
             time.sleep(0.01)
         assert handle != ctypes.c_void_p(-1).value
-        extra = f" {naming_mode} 0" if protocol in ("v4", "v5") else ""
-        if protocol == "v5":
+        extra = f" {naming_mode} 0" if protocol in ("v4", "v5", "v6", "v7") else ""
+        if protocol in ("v5", "v6", "v7"):
             extra += " 1"
-        message = f"{protocol} 999 1 1 {active} 42 0 0 - {sequence} {ending} {ending} 3 1 1 5 100 0 0 0 0 12345 100 {int(time.time()*1000)} 77 0{extra}\n".encode("ascii")
+        if protocol in ("v6", "v7"):
+            extra += " 0"
+        policy_field = 0 if (protocol == "v7" and naming_mode != 2) else 3
+        message = f"{protocol} 999 1 1 {active} 42 0 0 - {sequence} {ending} {ending} {policy_field} 1 1 5 100 0 0 0 0 12345 100 {int(time.time()*1000)} 77 0{extra}\n".encode("ascii")
         count = wintypes.DWORD()
         assert kernel.WriteFile(handle, message, len(message), ctypes.byref(count), None)
         buffer = ctypes.create_string_buffer(2048)
@@ -425,11 +428,13 @@ def test_v3_pipe(protocol="v3", naming_mode=2):
     handle = kernel.CreateFileW(helper.PIPE_NAME, 0xC0000000, 0, None, 3, 0, None)
     if handle != ctypes.c_void_p(-1).value:
         kernel.CloseHandle(handle)
+    server.join(timeout=2)
+    assert not server.is_alive()
     assert obs.calls.count("StartRecord") == obs.calls.count("StopRecord") == 1
     if naming_mode == 2:
         assert controller.archive.records["999:1:42"]["state"] == "kept"
     else:
-        final = controller.archive.records["999:1:42"]["finalPath"] if protocol == "v5" else obs.outputs[0]
+        final = controller.archive.records["999:1:42"]["finalPath"] if protocol in ("v5", "v6", "v7") else obs.outputs[0]
         assert Path(final).stem == ("PV042-On Vocal" if naming_mode == 1 else "PV042")
 
 
@@ -487,10 +492,123 @@ def test_pv_skip_kept():
         assert obs.calls.count("StartRecord") == 2
 
 
-# 所有v5模式均经真正Windows管道解码，兼容性回归继续独立运行v3/v4。
+# 所有v5/v6/v7模式均经真正Windows管道解码，兼容性回归继续独立运行v3/v4。
 def test_v5_modes():
-    for mode in range(3):
-        test_v3_pipe("v5", mode)
+    for protocol in ("v5", "v6", "v7"):
+        for mode in range(3):
+            test_v3_pipe(protocol, mode)
+
+
+# PV 三种保留策略：0=全部保留、1=仅手动退出弃片（切歌保留）、2=仅播完整首保留（任何中断弃片）。
+def test_pv_retention_policies():
+    # 策略矩阵
+    assert pv_disposition(0, True, False, 1, True) == "keep"
+    assert pv_disposition(0, False, False, 0, True) == "keep"
+    assert pv_disposition(0, True, False, 1, False) == "review"
+    assert pv_disposition(1, True, True, 0, True) == "keep"
+    assert pv_disposition(1, True, False, 2, True) == "keep"
+    assert pv_disposition(1, True, False, 1, True) == "discard"
+    assert pv_disposition(1, True, False, 1, False) == "discard"
+    assert pv_disposition(1, True, False, 2, False) == "review"
+    assert pv_disposition(1, False, False, 1, True) == "review"
+    assert pv_disposition(2, True, True, 0, True) == "keep"
+    assert pv_disposition(2, True, False, 2, True) == "discard"
+    assert pv_disposition(2, True, False, 1, True) == "discard"
+    assert pv_disposition(2, True, False, 2, False) == "discard"
+    assert pv_disposition(2, False, False, 0, True) == "review"
+    assert pv_disposition(3, True, True, 0, True) == "review"
+
+    # 策略1：手动退出进弃片（含联动Vocal后缀），列表切歌照常保留。
+    for mode, expected_stem in [(0, "测试曲 [退出]"), (1, "测试曲-On Vocal [退出]")]:
+        obs = fixtures.FakeObs()
+        controller = helper.RecordingController(obs)
+        send(controller, 1, policy=1, naming_mode=mode, non_vocal=False)
+        send(controller, 2, active=False, finished=True, seen=False, policy=1, end_reason=1, naming_mode=mode, non_vocal=False)
+        record = controller.archive.records["999:1:42"]
+        final = Path(record["finalPath"])
+        assert record["state"] == "discarded" and final.parent.name == "OBS弃片" and final.stem == expected_stem and final.exists()
+
+    obs = fixtures.FakeObs()
+    controller = helper.RecordingController(obs)
+    send(controller, 1, policy=1, naming_mode=1, non_vocal=True)
+    send(controller, 2, active=False, finished=True, seen=False, policy=1, end_reason=2, naming_mode=1, non_vocal=True)
+    record = controller.archive.records["999:1:42"]
+    assert record["state"] == "kept" and Path(record["finalPath"]).stem == "测试曲-Off Vocal"
+
+    # 策略2：切歌与退出都弃片（支持直接删除），播完整首则保留；异常未完仍进待检查不被删除。
+    obs = fixtures.FakeObs()
+    controller = helper.RecordingController(obs)
+    send(controller, 1, policy=2, naming_mode=0)
+    send(controller, 2, active=False, finished=True, seen=False, policy=2, end_reason=2, naming_mode=0)
+    record = controller.archive.records["999:1:42"]
+    assert record["state"] == "discarded" and Path(record["finalPath"]).parent.name == "OBS弃片" and Path(record["finalPath"]).stem == "测试曲 [切歌]"
+
+    obs = fixtures.FakeObs()
+    controller = helper.RecordingController(obs)
+    send(controller, 1, policy=2, naming_mode=0, discard_action=1)
+    send(controller, 2, active=False, finished=True, seen=False, policy=2, end_reason=1, naming_mode=0, discard_action=1)
+    record = controller.archive.records["999:1:42"]
+    assert record["state"] == "deleted" and not Path(record["deletedPath"]).exists()
+
+    obs = fixtures.FakeObs()
+    controller = helper.RecordingController(obs)
+    send(controller, 1, policy=2, naming_mode=0, discard_action=1)
+    send(controller, 2, active=False, finished=True, seen=True, policy=2, end_reason=0, naming_mode=0, discard_action=1)
+    record = controller.archive.records["999:1:42"]
+    assert record["state"] == "kept" and Path(record["finalPath"]).stem == "测试曲" and Path(record["finalPath"]).exists()
+
+    # 策略2下录制中途在OBS被外部手动停止（未正常finished）：保守进待检查，不能删除。
+    obs = fixtures.FakeObs()
+    controller = helper.RecordingController(obs)
+    send(controller, 1, policy=2, naming_mode=0, discard_action=1)
+    obs.external_stop()
+    send(controller, 2, policy=2, naming_mode=0, discard_action=1)
+    record = controller.archive.records["999:1:42"]
+    assert record["state"] == "review" and Path(record["finalPath"]).parent.name == "OBS待检查" and Path(record["finalPath"]).exists()
+
+
+# v7 真实管道端到端验证 PV 策略（策略1手动退出弃片）与旧协议向后兼容。
+def test_v7_pv_pipe_discard():
+    import ctypes
+    from ctypes import wintypes
+    import threading
+    import os
+    helper.PIPE_NAME = rf"\\.\pipe\DivaObsV7PvRegression{os.getpid()}"
+    obs = fixtures.FakeObs()
+    controller = helper.RecordingController(obs)
+    stop = threading.Event()
+    server = threading.Thread(target=helper.serve_pipe, args=(controller, stop), daemon=True)
+    server.start()
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel.CreateFileW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, ctypes.c_void_p, wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE]
+    kernel.CreateFileW.restype = wintypes.HANDLE
+    kernel.ReadFile.argtypes = [wintypes.HANDLE, ctypes.c_void_p, wintypes.DWORD, ctypes.POINTER(wintypes.DWORD), ctypes.c_void_p]
+    kernel.WriteFile.argtypes = kernel.ReadFile.argtypes
+    kernel.CloseHandle.argtypes = [wintypes.HANDLE]
+    for sequence, active, finished, end_reason in [(1, 1, 0, 0), (2, 0, 1, 1)]:
+        deadline = time.monotonic() + 3
+        handle = ctypes.c_void_p(-1).value
+        while time.monotonic() < deadline:
+            handle = kernel.CreateFileW(helper.PIPE_NAME, 0xC0000000, 0, None, 3, 0, None)
+            if handle != ctypes.c_void_p(-1).value:
+                break
+            time.sleep(0.01)
+        assert handle != ctypes.c_void_p(-1).value
+        message = f"v7 999 1 1 {active} 42 0 0 - {sequence} 0 {finished} 1 {2 if finished else 0} 0 -1 0 0 0 0 0 -1 0 {int(time.time()*1000)} 77 0 0 {end_reason} 1 0\n".encode("ascii")
+        count = wintypes.DWORD()
+        assert kernel.WriteFile(handle, message, len(message), ctypes.byref(count), None)
+        buffer = ctypes.create_string_buffer(2048)
+        assert kernel.ReadFile(handle, buffer, 2047, ctypes.byref(count), None)
+        assert buffer.raw[:count.value].decode("utf-8").startswith(f"v7ok {sequence} ")
+        kernel.CloseHandle(handle)
+    stop.set()
+    handle = kernel.CreateFileW(helper.PIPE_NAME, 0xC0000000, 0, None, 3, 0, None)
+    if handle != ctypes.c_void_p(-1).value:
+        kernel.CloseHandle(handle)
+    server.join(timeout=2)
+    assert not server.is_alive()
+    record = controller.archive.records["999:1:42"]
+    assert record["state"] == "discarded" and Path(record["finalPath"]).name == "PV042 [退出].mkv"
 
 
 # 冻结结果决定文件后缀，结果页重试不能覆盖PERFECT，未知结果不能冒充通关。
@@ -526,6 +644,39 @@ def test_final_name_collisions():
     assert Path(controller.archive.records["999:2:42"]["finalPath"]).stem == "测试曲 [PERFECT]"
 
 
+# 直接删除弃片时显示真实曲名而非临时文件名；游戏退出超时或新游戏进程接入后清除上一轮残留状态。
+def test_status_reset_and_clean_delete_text():
+    now = [100.0]
+    obs = fixtures.FakeObs()
+    controller = helper.RecordingController(obs, clock=lambda: now[0])
+    send(controller, 1, discard_action=1)
+    send(controller, 2, active=False, finished=True, seen=True, result=sample(0), discard_action=1)
+    assert "已直接删除弃片：测试曲" in controller.status and "录制中-" not in controller.status
+    # 模拟重开的新游戏进程在待命状态下首次发来心跳，不能带上一局残留的删除提示。
+    pending = [0, 0, 0, 0, 0, -1, 0, 0, 0, 0, 0, -1, 0]
+    reply = controller.process_filtered(1001, 1, True, False, -1, 0, "", False, 1, pending, launch_id=88)
+    assert reply == "Helper 已连接；待命中" and "删除" not in controller.status
+    # 旧游戏心跳超时后看门狗也重置为等待连接。
+    now[0] += 9.0
+    controller.watchdog()
+    assert controller.status == "Helper 就绪；等待游戏连接"
+
+
+# 游戏进程退出后（即使未满8秒心跳超时）立即自动停止本功能正在进行的OBS录制。
+def test_watchdog_stops_immediately_on_game_exit():
+    now = [100.0]
+    dead = [False]
+    obs = fixtures.FakeObs()
+    controller = helper.RecordingController(obs, clock=lambda: now[0])
+    controller.pid_exited = lambda pid: dead[0]
+    send(controller, 1)
+    controller.watchdog()
+    assert "StopRecord" not in obs.calls
+    dead[0] = True
+    controller.watchdog()
+    assert obs.calls.count("StopRecord") == 1 and controller.owner is None and controller.status == "Helper 就绪；等待游戏连接"
+
+
 # 用中文输出测试结果，失败保持具体断言栈，便于定位安全边界。
 def main():
     for stream in (fixtures.sys.stdout, fixtures.sys.stderr):
@@ -533,7 +684,8 @@ def main():
     tests = [test_policies, test_direct_delete_safety, test_result_retry_and_abort, test_archive_categories,
              test_ownership_and_disconnect, test_heartbeat_and_restore, test_untrusted_paths_and_lost_response,
              test_expired_and_recovered_attempts, test_v3_pipe, test_v4_modes, test_result_filenames, test_final_name_collisions,
-             test_loading_metadata_and_retry, test_cancel_loading, test_pv_skip_kept, test_v5_modes, test_keep_all_policy, test_manual_stop_adopted, test_unique_temporary_names,
+             test_loading_metadata_and_retry, test_cancel_loading, test_pv_skip_kept, test_v5_modes, test_pv_retention_policies, test_v7_pv_pipe_discard, test_keep_all_policy, test_manual_stop_adopted, test_unique_temporary_names,
+             test_status_reset_and_clean_delete_text, test_watchdog_stops_immediately_on_game_exit,
              test_retry_chain, test_retry_hold_expires, test_retry_chain_manual_stop, test_retry_restart_mode,
              test_retry_refine_offsets, test_refiner_real_ffmpeg]
     for test in tests:

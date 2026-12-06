@@ -12,9 +12,11 @@ class ObsManager {
 private:
     bool initialized = false;
     bool enabled = false;
+    bool showGui = true;
     bool autoRecord = false;
     bool autoRecordGame = false;
     bool includeLoading = false;
+    int pvRetentionPolicy = 0;
     int retentionPolicy = 0;
     int discardAction = 0;
     // 重试切分：0快速无损、1精确（离开曲目后精修）、2直接重录（停录再开）；refinePending来自Helper回报的剩余精修段数。
@@ -78,6 +80,9 @@ private:
 public:
     // 命名只在确有卡拉OK桥接时使用Vocal后缀，独立PV保持纯曲名。
     void SetKaraokeLinked(bool linked);
+    // 独立模式首次默认打开，之后记住上次 Ctrl+G 显隐状态。
+    bool ShowGui();
+    void SetShowGui(bool show);
     // 在游戏与 ImGui 初始化完成后加载独立设置。
     void Init();
     // 复用现有游戏状态事件；结束状态在原状态切换前通知，准备状态在切换后读取曲名。

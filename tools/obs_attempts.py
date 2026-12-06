@@ -26,6 +26,27 @@ def disposition(result, policy, finished, result_seen):
     return "keep" if keep else "discard"
 
 
+# PV 录像保留策略：0=全部保留(含中途退出/切歌)，1=仅手动退出视为弃片(切歌保留)，2=仅播完整首保留(任何中断视为弃片)。
+def pv_disposition(policy, finished, completed, end_reason, metadata_ready):
+    if policy not in range(3):
+        return "review"
+    if policy == 0:
+        return "keep" if metadata_ready else "review"
+    if not finished:
+        return "review"
+    if not metadata_ready:
+        if policy == 1 and end_reason == 1:
+            return "discard"
+        if policy == 2 and end_reason in (1, 2):
+            return "discard"
+        return "review"
+    if completed:
+        return "keep"
+    if policy == 1:
+        return "discard" if end_reason == 1 else "keep"
+    return "discard"
+
+
 # 文件结果后缀由本局真实结算决定，与用户选择的保留策略无关。
 def outcome_label(context, verdict):
     if verdict == "review":
@@ -118,8 +139,16 @@ class AttemptArchive:
     # 封装结束后才按真实outputPath处理，失败或路径不符只记录待检查，不删除其它文件。
     def finish(self, token, context, expected, output_path):
         pv = context.get("naming_mode", 2) != 2
-        # PV没有成绩：已开始播放就照常保留，中途跳到下一首/退出也算玩家想录到这里；只录到加载画面的才待检查。
-        verdict = ("keep" if context.get("metadata_ready") else "review") if pv else disposition(context["result"], context["policy"], context["finished"], context["result_seen"])
+        if pv:
+            verdict = pv_disposition(
+                context.get("policy", 0),
+                context.get("finished", False),
+                context.get("result_seen", False),
+                context.get("end_reason", 0),
+                context.get("metadata_ready", True),
+            )
+        else:
+            verdict = disposition(context["result"], context["policy"], context["finished"], context["result_seen"])
         self.update(token, state="stopping", outputPath=output_path, result=context["result"], verdict=verdict)
         try:
             path = Path(output_path)
@@ -128,11 +157,21 @@ class AttemptArchive:
             self.regular_path(path)
             if path.stat().st_size == 0:
                 verdict = "review"
-            label = ("PV" if verdict == "keep" else "待检查") if pv else outcome_label(context, verdict)
+            if pv:
+                if verdict == "keep":
+                    label = "PV"
+                elif verdict == "discard":
+                    label = {1: "退出", 2: "切歌"}.get(context.get("end_reason"), "中断")
+                else:
+                    label = "待检查"
+            else:
+                label = outcome_label(context, verdict)
             stem = context.get("final_title_stem") or expected.get("title_stem", path.stem)
-            if pv and verdict == "keep":
-                if context.get("naming_mode") == 1:
+            if pv:
+                if context.get("naming_mode") == 1 and context.get("metadata_ready"):
                     stem += "-" + ("Off Vocal" if context.get("non_vocal") else "On Vocal")
+                if verdict != "keep":
+                    stem += f" [{label}]"
             else:
                 stem += f" [{label}]"
             self.update(token, outcome=label, verdict=verdict)

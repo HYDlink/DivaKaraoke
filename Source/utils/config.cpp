@@ -32,6 +32,7 @@ void Config::LoadDefault() {
     audioCharacterTimingEnabled = false;
     miliKaraCharacterTimingEnabled = false;
     visualWipePostprocessEnabled = false;
+	renderLyricsUnderNotes = true;
 	ktvPreviewEnabled = false;
 
 	WindowBorderSize = 0.0f;
@@ -53,7 +54,8 @@ void Config::LoadDefault() {
 
 #pragma warning( disable : 4244 )
 bool Config::Save() {
-	config = toml::parse(FullPathInDllFolder(L"freelyrics.toml"));
+	const auto path = FullPathInDllFolder(L"freelyrics.toml");
+	config = std::filesystem::exists(path) ? toml::parse(path) : toml::value(toml::table{});
 	// 配置写入根级字段，避免 DivaModLoader 的旧 TOML 读取器跳过带自定义子表的 Mod。
 	if (config.contains("freelyrics"))
 		config.as_table().erase("freelyrics");
@@ -90,6 +92,7 @@ bool Config::Save() {
     ASSIGN_TO_TABLE(audioCharacterTimingEnabled);
     ASSIGN_TO_TABLE(miliKaraCharacterTimingEnabled);
     ASSIGN_TO_TABLE(visualWipePostprocessEnabled);
+	ASSIGN_TO_TABLE(renderLyricsUnderNotes);
 	ASSIGN_TO_TABLE(ktvPreviewEnabled);
 
 	VEC2_TO_XY(lyricPivotOffset);
@@ -218,6 +221,8 @@ bool Config::Load() {
                     miliKaraCharacterTimingEnabled = freelyrics["miliKaraCharacterTimingEnabled"].as_boolean();
                 if (freelyrics.find("visualWipePostprocessEnabled") != freelyrics.end())
                     visualWipePostprocessEnabled = freelyrics["visualWipePostprocessEnabled"].as_boolean();
+				if (freelyrics.find("renderLyricsUnderNotes") != freelyrics.end())
+					renderLyricsUnderNotes = freelyrics["renderLyricsUnderNotes"].as_boolean();
 				if (freelyrics.find("ktvPreviewEnabled") != freelyrics.end())
 					ktvPreviewEnabled = freelyrics["ktvPreviewEnabled"].as_boolean();
 				ktvBeforeFillColor = ImVec4(freelyrics["ktvBeforeFillColorR"].as_floating(), freelyrics["ktvBeforeFillColorG"].as_floating(), freelyrics["ktvBeforeFillColorB"].as_floating(), freelyrics["ktvBeforeFillColorA"].as_floating());
@@ -266,6 +271,39 @@ bool Config::Load() {
 	}
 }
 #pragma warning( default : 4244 )
+// 仅持久化面板显隐状态，避免 Ctrl+G 顺带覆盖用户尚未按 Ctrl+S 保存的其它外观调整。
+bool Config::SaveGuiVisibility(bool show) {
+	GlobalConfig_Inst.showLyricsManagerGUI = show;
+	GlobalConfig_Inst.showFontManagerGUI = show;
+	const auto path = FullPathInDllFolder(L"freelyrics.toml");
+	if (std::filesystem::exists(path)) {
+		try {
+			auto parsed = toml::parse(path);
+			toml::table& target = parsed.contains("freelyrics") && parsed["freelyrics"].is_table()
+				? parsed["freelyrics"].as_table()
+				: parsed.as_table();
+			if (target.count("fontnameDefault")) {
+				target["showLyricsManagerGUI"] = show;
+				target["showFontManagerGUI"] = show;
+				const auto temporary = path + L".tmp";
+				std::ofstream out(std::filesystem::path(temporary), std::ios::binary | std::ios::trunc);
+				if (out) {
+					out << parsed;
+					out.close();
+					if (out && MoveFileExW(temporary.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH))
+						return true;
+				}
+				std::error_code ec;
+				std::filesystem::remove(std::filesystem::path(temporary), ec);
+				return false;
+			}
+		} catch (...) {
+		}
+	}
+	SaveGlobalConfig();
+	return true;
+}
+
 // 延后配置对象的实际构造，确保它不在 Windows loader lock 内运行。
 Config& GetGlobalConfig() {
 	static Config config;

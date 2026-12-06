@@ -1,3 +1,17 @@
+2026-11-08 剪映字幕已拆分并生成第二段B站章节；交付用户核对视频与章节即可，不再依赖火山语音方案。
+
+2026-11-08 字幕后续：用户在 MediaKit 授权管理完成豆包语音跨服务授权后，短样本验证热词、语义分句和时间戳，再继续两段字幕及第二段B站章节；不覆盖用户编辑。
+
+2026-11-08 B站章节后续：第二段字幕识别完成后，依据实际内容生成可直接粘贴的章节并核对至少5秒间隔。
+
+2026-11-08 视频字幕后续：取得方舟凭据后复用现有 ASR JSON，校对术语、生成章节并核听最终字幕；不得将原始字幕标为最终成品。
+
+
+2026-12-06 4K 大字号图集防崩溃与便携字体路径已本机部署，开箱即用完整包已生成 `artifacts/release-packages/DivaKaraoke-v0.3.0-full-win64.zip`（25.47 MB）。下一步：待用户确认是否将该压缩包发布到 GitHub `HYDlink/DivaKaraoke` Release `v0.3.0`（以及是否整理本地历史分支）；实机验收 4K 大字号（如 150–200）自动降采样不崩溃仍 `IN-GAME VERIFICATION REQUIRED`。
+
+2026-12-06 歌词置于谱面 Note 下方（实验）已构建并完成本机备份部署（`DivaKaraoke.dll` SHA-256：`9F5D3B43FFB1F4067564CD5446CE33E44F0D7F75B782F57BF0336BC83018F90F`，备份 `obs-recorder-20261206-210907`）。下一步：启动游戏实机验收打歌模式下 Note/HUD/暂停菜单是否自然覆盖在歌词上方、歌词色彩亮度与位置是否正常、以及 `Ctrl+G` 取消勾选“歌词置于谱面下方（实验）”能否即时切回顶层（`IN-GAME VERIFICATION REQUIRED`）；若 `freelyrics-diagnostics.log` 显示 RTV 为非线性/特殊格式或 2D PV 存在遮挡，再按实测结果微调插入层级。
+
+2026-11-24 首次显示＋记住上次 Ctrl+G 显隐状态已完成本机备份部署（备份obs-recorder-20261124-231626，51份SHA一致、2140份用户数据保持，双DLL SHA-256 核验一致）。下一步：启动游戏按 `Ctrl+G` 隐藏面板后重启游戏，验收不再自动弹出面板（IN-GAME VERIFICATION REQUIRED）。
 
 2026-11-08 名称与体积修复已完成：正式名称经发布资料核实为DivaKaraoke，安装目录/DLL/管理器与加载器列表/字体路径已迁移。4486份文件独立核验；新名双DLL及双输入链回归通过。OBS 8.28MiB中6.77MiB为PDB，已备份移出运行目录，现为1.51MiB，DLL本身0.66MiB。统一部署50份SHA通过、2140份配置/歌词/字体/布局保持。完整迁移备份karaoke-rename-20261108-112051，部署备份obs-recorder-20261108-112257；凭据artifacts/karaoke-name-restore/independent-verification.json。管理器已恢复打开；当前游戏未启动，改名后的游戏运行仍待验收。旧安装路径只属历史，不得重新创建MMFreeLyrics主模块。
 2026-11-08 OBS：已完成独立DLL、卡拉OK桥接、四策略与可选弃片删除，并备份/部署。13项旧Helper、9组新筛选、C++会话、歌词回归、双DLL/DX11面板通过；51份安装SHA一致、2136份用户数据保持、公开包44份核验通过。新版助手已启动并确认管道可连通，自动录制默认关闭。游戏内原生成绩/独立及联装/成片仍 IN-GAME VERIFICATION REQUIRED。续接：[OBS 开发短交接](OBS_ACTIVE_HANDOFF.md)。

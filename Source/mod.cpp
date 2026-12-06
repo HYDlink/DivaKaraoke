@@ -68,6 +68,166 @@ SIG_SCAN(
 )
 FUNCTION_PTR(DivaPlaybackStatus2*, __fastcall, getPlaybackStatus2, sigDivaPlayback2Addr);
 FUNCTION_PTR(PvSelector*, __fastcall, getPvSelAddr, readRelCall16Address((uint64_t)sigpv_selector_switch__PvSelector__applySelAddr + 0x1D0));
+// 可选渲染管线签名：用于将 KTV 歌词插入 pass_sprite 之前（位于谱面 Note 与 2D UI 下方）。
+// 签名不匹配时仅禁用底层渲染并自动回退到 OnFrame 顶层渲染，不阻塞 Mod 初始化。
+SIG_SCAN(
+	sigRenderPassSprite,
+	0x1404DAA00,
+	"\x48\x89\x5C\x24\x08\x57\x48\x83\xEC\x30\x48\x8B\xDA\x48\x8B\xF9\x48\x8D\x15\x00\x00\x00\x00\xE8\x00\x00\x00\x00\xE8\x00\x00\x00\x00\x33\xC9\xE8\x00\x00\x00\x00",
+	"xxxxxxxxxxxxxxxxxxx????x????x????xxx????"
+)
+SIG_SCAN(
+	sigCmdBeginEvent,
+	0x1402B8BE0,
+	"\x48\x89\x5C\x24\x08\x57\x48\x83\xEC\x20\x49\x8B\xD8\x4C\x8B\xC2\x48\x8B\x3B\x48\x8D\x4F\x04\x48\x89\x0B\x48\x85\xD2\x74\x0F\x48\x8B\x02\x48\x8B\xD1\x49\x8B\xC8\xFF\x50\x18\x48\x8B\x0B\x48\x63\x07\x48\x03\xC1\x48",
+	"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+)
+SIG_SCAN(
+	sigFlushDirtyState,
+	0x1402BF300,
+	"\x4C\x8B\xDC\x53\x57\x48\x81\xEC\x08\x01\x00\x00\x48\x8B\x05\x00\x00\x00\x00\x48\x33\xC4\x48\x89\x84\x24\xF0\x00\x00\x00\x8B\x79\x24\x48\x8B\xD9\x85\xFF\x0F\x84\x2C\x07\x00\x00",
+	"xxxxxxxxxxxxxxx????xxxxxxxxxxxxxxxxxxxxxxxxx"
+)
+FUNCTION_PTR(void, __fastcall, flushRenderDirtyState, sigFlushDirtyStateAddr, void* renderState);
+
+static constexpr wchar_t kUnderNotesMarker[] = L"DIVA_KTV_BG";
+static constexpr int32_t kUnderNotesMarkerBytes = static_cast<int32_t>(sizeof(kUnderNotesMarker));
+static constexpr int32_t kCmdOpcodeBeginEvent = 0x1C;
+static bool g_underNotesHooksReady = false;
+static bool g_imguiDx11Ready = false;
+static bool g_drewLyricsInSpritePass = false;
+static bool g_loggedUnderNotesRt = false;
+
+static void EmitUnderNotesMarker(uint8_t* state) {
+	if (!state)
+		return;
+	uint8_t* cmdbuf = *reinterpret_cast<uint8_t**>(state);
+	if (!cmdbuf)
+		return;
+	uint8_t* capacityEnd = *reinterpret_cast<uint8_t**>(cmdbuf + 0x08);
+	uint8_t* writePtr = *reinterpret_cast<uint8_t**>(cmdbuf + 0x10);
+	const size_t packetBytes = 8u + static_cast<size_t>(kUnderNotesMarkerBytes);
+	if (!writePtr || !capacityEnd || writePtr + packetBytes > capacityEnd)
+		return;
+	*reinterpret_cast<int32_t*>(writePtr) = kCmdOpcodeBeginEvent;
+	*reinterpret_cast<int32_t*>(writePtr + 4) = kUnderNotesMarkerBytes;
+	std::memcpy(writePtr + 8, kUnderNotesMarker, sizeof(kUnderNotesMarker));
+	*reinterpret_cast<uint8_t**>(cmdbuf + 0x10) = writePtr + packetBytes;
+	*reinterpret_cast<uint32_t*>(state + 0x20) |= 2u;
+}
+
+static bool RenderKtvLyricsInSpritePass(ID3D11DeviceContext* ctx) {
+	if (!ctx || !g_imguiDx11Ready || !ImGui::GetCurrentContext())
+		return false;
+	if (!ImGui::GetIO().Fonts || !ImGui::GetIO().Fonts->TexID)
+		return false;
+	if (!LyricManager_Inst.renderLyricsUnderNotes || !LyricManager_Inst.ShouldRenderKtvOverlay())
+		return false;
+
+	ID3D11RenderTargetView* savedRtvs[D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT] = {};
+	ID3D11DepthStencilView* savedDsv = nullptr;
+	ctx->OMGetRenderTargets(D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT, savedRtvs, &savedDsv);
+
+	bool validTarget = false;
+	D3D11_TEXTURE2D_DESC texDesc = {};
+	if (savedRtvs[0]) {
+		ID3D11Resource* res = nullptr;
+		savedRtvs[0]->GetResource(&res);
+		if (res) {
+			ID3D11Texture2D* tex2d = nullptr;
+			if (SUCCEEDED(res->QueryInterface(__uuidof(ID3D11Texture2D), reinterpret_cast<void**>(&tex2d))) && tex2d) {
+				tex2d->GetDesc(&texDesc);
+				validTarget = (texDesc.Width > 0 && texDesc.Height > 0 && texDesc.SampleDesc.Count == 1);
+				tex2d->Release();
+			}
+			res->Release();
+		}
+	}
+
+	if (!g_loggedUnderNotesRt) {
+		g_loggedUnderNotesRt = true;
+		std::ofstream diag(to_utf8(FullPathInDllFolder(L"freelyrics-diagnostics.log")), std::ios::app);
+		if (diag.is_open()) {
+			diag << "under_notes_rt=" << std::dec << texDesc.Width << "x" << texDesc.Height
+				<< " fmt=" << texDesc.Format
+				<< " samples=" << texDesc.SampleDesc.Count
+				<< " valid=" << (validTarget ? 1 : 0) << "\n";
+		}
+	}
+
+	if (validTarget) {
+		ID3D11Buffer* savedPsCb = nullptr;
+		ctx->PSGetConstantBuffers(0, 1, &savedPsCb);
+
+		static ImDrawList* underNotesDrawList = nullptr;
+		if (!underNotesDrawList)
+			underNotesDrawList = new ImDrawList(ImGui::GetDrawListSharedData());
+
+		const ImVec2 rtSize(static_cast<float>(texDesc.Width), static_cast<float>(texDesc.Height));
+		underNotesDrawList->_ResetForNewFrame();
+		underNotesDrawList->PushTextureID(ImGui::GetIO().Fonts->TexID);
+		underNotesDrawList->PushClipRect(ImVec2(0.0f, 0.0f), rtSize, false);
+		LyricManager_Inst.DrawKtvOverlay(underNotesDrawList, rtSize);
+		underNotesDrawList->PopClipRect();
+		underNotesDrawList->PopTextureID();
+
+		if (underNotesDrawList->VtxBuffer.Size > 0 && underNotesDrawList->IdxBuffer.Size > 0) {
+			ImDrawList* cmdLists[1] = { underNotesDrawList };
+			ImDrawData drawData;
+			drawData.Valid = true;
+			drawData.CmdLists = cmdLists;
+			drawData.CmdListsCount = 1;
+			drawData.TotalVtxCount = underNotesDrawList->VtxBuffer.Size;
+			drawData.TotalIdxCount = underNotesDrawList->IdxBuffer.Size;
+			drawData.DisplayPos = ImVec2(0.0f, 0.0f);
+			drawData.DisplaySize = rtSize;
+			drawData.FramebufferScale = ImVec2(1.0f, 1.0f);
+			ImGui_ImplDX11_RenderDrawData(&drawData);
+		}
+
+		ctx->OMSetRenderTargets(D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT, savedRtvs, savedDsv);
+		ctx->PSSetConstantBuffers(0, 1, &savedPsCb);
+		if (savedPsCb)
+			savedPsCb->Release();
+	}
+
+	for (auto& rtv : savedRtvs) {
+		if (rtv) rtv->Release();
+	}
+	if (savedDsv)
+		savedDsv->Release();
+	return validTarget;
+}
+
+HOOK(void, __fastcall, _RenderPassSprite, sigRenderPassSprite(), void* renderCtx, void* renderManager) {
+	if (g_underNotesHooksReady && g_imguiDx11Ready && renderCtx &&
+		LyricManager_Inst.renderLyricsUnderNotes && LyricManager_Inst.ShouldRenderKtvOverlay()) {
+		uint8_t* state = *reinterpret_cast<uint8_t**>(renderCtx);
+		if (state) {
+			if (flushRenderDirtyState)
+				flushRenderDirtyState(state);
+			EmitUnderNotesMarker(state);
+		}
+	}
+	original_RenderPassSprite(renderCtx, renderManager);
+}
+
+HOOK(void, __fastcall, _CmdBeginEvent, sigCmdBeginEvent(),
+	ID3D11DeviceContext* ctx, void* annot, uint8_t** cursorPtr)
+{
+	if (cursorPtr && *cursorPtr) {
+		uint8_t* p = *cursorPtr;
+		const int32_t byteLen = *reinterpret_cast<const int32_t*>(p);
+		if (byteLen == kUnderNotesMarkerBytes &&
+			std::memcmp(p + 4, kUnderNotesMarker, sizeof(kUnderNotesMarker)) == 0) {
+			*cursorPtr = p + 4 + byteLen;
+			if (RenderKtvLyricsInSpritePass(ctx))
+				g_drewLyricsInSpritePass = true;
+			return;
+		}
+	}
+	original_CmdBeginEvent(ctx, annot, cursorPtr);
+}
 
 HOOK(int64_t, __fastcall, _DivaPlayback, sigDivaPlayback(),
 	DivaPlaybackStatus* a1, __int64 a2, __int64 a3, char a4)
@@ -191,6 +351,7 @@ LRESULT WINAPI WndProc(const HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM lParam)
 			// 以歌词及工具窗口为统一开关，避免字体初始状态不同导致交替显示。
 			LyricManager_Inst.showGUI = !LyricManager_Inst.showGUI;
 			FontManager_Inst.showGUI = LyricManager_Inst.showGUI;
+			Config::SaveGuiVisibility(LyricManager_Inst.showGUI);
 			NotifyDivaRecorder(4, nullptr);
 		}
 		if (KEY_PRESSED_WITH_CONTROL(VK_S)) {
@@ -234,6 +395,7 @@ void Config::LoadGlobalConfig() {
 	LyricManager_Inst.FromConfig(GlobalConfig_Inst);
 	if (GlobalConfig_Inst.ImGuiSettings.size() > 0)
 		ImGui::LoadIniSettingsFromMemory(GlobalConfig_Inst.ImGuiSettings.c_str());
+	NotifyDivaRecorder(4, nullptr);
 }
 
 // 将游戏内实际扫描到的关键地址以稳定的 ASCII 格式落盘，供短启动后直接定位版本或初始化问题。
@@ -252,6 +414,9 @@ void WriteSignatureDiagnostics() {
 	diagnostics << "sigDivaPlayback2=0x" << std::hex << (uint64_t)sigDivaPlayback2Addr << "\n";
 	diagnostics << "sigPvSelectorApplySel=0x" << std::hex << (uint64_t)sigpv_selector_switch__PvSelector__applySelAddr << "\n";
 	diagnostics << "sigCreateTaskWaitScreen=0x" << std::hex << (uint64_t)sigMegaMix__CreateTaskWaitScreenAddr << "\n";
+	diagnostics << "sigRenderPassSprite=0x" << std::hex << (uint64_t)sigRenderPassSpriteAddr << "\n";
+	diagnostics << "sigCmdBeginEvent=0x" << std::hex << (uint64_t)sigCmdBeginEventAddr << "\n";
+	diagnostics << "sigFlushDirtyState=0x" << std::hex << (uint64_t)sigFlushDirtyStateAddr << "\n";
 	diagnostics.flush();
 }
 
@@ -273,6 +438,9 @@ bool InitializeGameAddresses() {
 	sigDivaPlayback2();
 	sigpv_selector_switch__PvSelector__applySel();
 	sigMegaMix__CreateTaskWaitScreen();
+	sigRenderPassSprite();
+	sigCmdBeginEvent();
+	sigFlushDirtyState();
 	WriteSignatureDiagnostics();
 	if (!sigChangeGameStateAddr || !sigRenderLyricAndTitleAddr || !sigLoadSongAudioAddr ||
 		!sigUpdateLyricsAddr || !sigGetInputStateAddr ||
@@ -290,6 +458,12 @@ bool InitializeGameAddresses() {
 	original_DivaPlayback = (__DivaPlayback*)sigDivaPlaybackAddr;
 	getPlaybackStatus2 = (DivaPlaybackStatus2* (__fastcall*)())sigDivaPlayback2Addr;
 	getPvSelAddr = (PvSelector* (__fastcall*)())readRelCall16Address((uint64_t)sigpv_selector_switch__PvSelector__applySelAddr + 0x1D0);
+	if (sigRenderPassSpriteAddr && sigCmdBeginEventAddr && sigFlushDirtyStateAddr) {
+		original_RenderPassSprite = (__RenderPassSprite*)sigRenderPassSpriteAddr;
+		original_CmdBeginEvent = (__CmdBeginEvent*)sigCmdBeginEventAddr;
+		flushRenderDirtyState = (void (__fastcall*)(void*))sigFlushDirtyStateAddr;
+		g_underNotesHooksReady = true;
+	}
 	return getPvSelAddr != nullptr;
 }
 
@@ -360,6 +534,11 @@ extern "C"
 		WriteInitializationStage("hook-get-input-state");
 		INSTALL_HOOK(_DivaPlayback);
 		WriteInitializationStage("hook-diva-playback");
+		if (g_underNotesHooksReady) {
+			INSTALL_HOOK(_RenderPassSprite);
+			INSTALL_HOOK(_CmdBeginEvent);
+			WriteInitializationStage("hook-under-notes-render");
+		}
 		ImGui::CreateContext();
 		WriteInitializationStage("imgui-context");
 		SET_IMGUI_DEFAULT_FLAGS;
@@ -395,11 +574,14 @@ extern "C"
 		{
 			DivaPerformanceScope scope("图形帧准备及图集上传");
 			ImGui_ImplDX11_NewFrame();
+			g_imguiDx11Ready = true;
 			ImGui_ImplWin32_NewFrame();
 			ImGui::NewFrame();
 		}
 
-		{ DivaPerformanceScope scope("歌词及注音绘制"); LyricManager_Inst.OnImGUI(); }
+		const bool drawOverlayInOnFrame = !g_drewLyricsInSpritePass;
+		g_drewLyricsInSpritePass = false;
+		{ DivaPerformanceScope scope("歌词及注音绘制"); LyricManager_Inst.OnImGUI(drawOverlayInOnFrame); }
 		{ DivaPerformanceScope scope("字体面板"); FontManager_Inst.OnImGUI(); }
 		{ DivaPerformanceScope scope("音频及OBS面板"); DrawPvToolsPanel(); }
 

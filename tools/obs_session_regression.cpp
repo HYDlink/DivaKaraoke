@@ -160,7 +160,7 @@ bool VerifyRhythmAttempts() {
         std::vector<std::string> fields;
         std::string word;
         while (input >> word) fields.push_back(word);
-        if (fields.size() == 30 && fields[0] == "v6" && fields[2] == std::to_string(first) && fields[11] == "1") {
+        if (fields.size() == 30 && fields[0] == "v7" && fields[2] == std::to_string(first) && fields[11] == "1") {
             oldTerminal = fields[13] == "1" && fields[15] == "5" && fields[17] == "1" && fields[26] == "2";
         }
     }
@@ -304,12 +304,244 @@ bool VerifyPvArmGate() {
     return ok;
 }
 
+// 解析出指定 epoch 的终态快照（finished=1），返回是否找到并提取 seen / policy / disposition / endReason。
+static bool FindTerminalPacket(const std::deque<std::string>& packets, unsigned long long epoch,
+    int& seen, int& policy, int& disposition, int& endReason) {
+    for (const auto& packet : packets) {
+        std::istringstream input(packet);
+        std::vector<std::string> fields;
+        std::string word;
+        while (input >> word) fields.push_back(word);
+        if (fields.size() == 30 && fields[0] == "v7" && fields[2] == std::to_string(epoch) && fields[11] == "1") {
+            seen = std::stoi(fields[10]);
+            policy = std::stoi(fields[12]);
+            disposition = std::stoi(fields[13]);
+            endReason = std::stoi(fields[27]);
+            return true;
+        }
+    }
+    return false;
+}
+
+// PV 三种保留策略：全部保留、仅手动退出弃片（切歌保留）、仅播完整首保留（任何中断弃片）。
+bool VerifyPvRetentionPolicies() {
+    if (EvaluateObsPvResult(0, false, 1, true) != ObsDisposition::Keep) return false;
+    if (EvaluateObsPvResult(1, false, 1, true) != ObsDisposition::Discard) return false;
+    if (EvaluateObsPvResult(1, false, 2, true) != ObsDisposition::Keep) return false;
+    if (EvaluateObsPvResult(2, false, 1, true) != ObsDisposition::Discard) return false;
+    if (EvaluateObsPvResult(2, false, 2, true) != ObsDisposition::Discard) return false;
+    if (EvaluateObsPvResult(2, true, 0, true) != ObsDisposition::Keep) return false;
+    if (EvaluateObsPvResult(0, false, 1, false) != ObsDisposition::Review) return false;
+    if (EvaluateObsPvResult(1, false, 1, false) != ObsDisposition::Discard) return false;
+    if (EvaluateObsPvResult(2, false, 2, false) != ObsDisposition::Discard) return false;
+
+    // 会话级列表自然停钟 vs 暂停退出：使用确定性时间戳检查 IsNaturalClockEnd。
+    ObsPvSession s;
+    s.policy = 2;
+    s.OnState("PV POST PROCESS TASK", 249, false);
+    s.OnFrame(true, 249, true, 0.0f, 100);
+    s.OnFrame(true, 249, true, 10.0f, 200);
+    s.OnFrame(true, 249, true, 223.0f, 1000);
+    if (s.IsNaturalClockEnd(1150)) return false;
+    s.OnFrame(true, 249, true, 223.0f, 1100);
+    if (!s.IsNaturalClockEnd(1350)) return false;
+    // 暂停后即使时钟曾停住，也不能被误判成自然结束。
+    s.OnState("PAUSE_MENU_SWITCH", 249, false);
+    if (s.IsNaturalClockEnd(1600)) return false;
+
+    PvSelector selector{};
+    DivaPlaybackStatus clock{};
+    DivaPlaybackStatus2 playing{};
+    PVWaitScreenInfoStruct info{};
+    pvsel = &selector; playbackStatus = &clock; playbackStatus2 = &playing; PVWaitScreenInfo = &info;
+    auto cleanup = [&] {
+        pvsel = nullptr; playbackStatus = nullptr; playbackStatus2 = nullptr; PVWaitScreenInfo = nullptr;
+    };
+
+    // 1. 单曲自然结束（GameResultTask）：三种策略都保留，completed=1, endReason=0。
+    for (int policy = 0; policy <= 2; ++policy) {
+        selector.PVID = 805; selector.gameModeIndex = 0x0101;
+        playing.isPlaying = 1; info.Name = "自然结束";
+        ObsManager manager;
+        manager.initialized = manager.enabled = manager.autoRecord = true;
+        manager.pvRetentionPolicy = policy;
+        manager.OnGameState("PV POST PROCESS TASK");
+        clock.currentPlaybackTime = 0.0f; manager.OnFrame();
+        clock.currentPlaybackTime = 0.1f; manager.OnFrame();
+        const auto ep = manager.session.epoch;
+        manager.OnGameState("GameResultTask");
+        int seen = -1, pol = -1, disp = -1, reason = -1;
+        if (!FindTerminalPacket(manager.outgoing, ep, seen, pol, disp, reason) ||
+            seen != 1 || pol != policy || disp != static_cast<int>(ObsDisposition::Keep) || reason != 0) {
+            cleanup(); return false;
+        }
+    }
+
+    // 2. 手动暂停并退出（PlaylistSwitch / PVsel）：0保留、1和2弃片，endReason=1，开局冻结策略。
+    for (int policy = 0; policy <= 2; ++policy) {
+        selector.PVID = 249; selector.gameModeIndex = 0x0101;
+        playing.isPlaying = 1; info.Name = "手动退出";
+        ObsManager manager;
+        manager.initialized = manager.enabled = manager.autoRecord = true;
+        manager.pvRetentionPolicy = policy;
+        manager.discardAction = 1;
+        manager.OnGameState("PV POST PROCESS TASK");
+        clock.currentPlaybackTime = 0.0f; manager.OnFrame();
+        clock.currentPlaybackTime = 0.1f; manager.OnFrame();
+        // 播到一半修改策略和弃片方式，当前这首仍沿用开局设置。
+        manager.pvRetentionPolicy = (policy + 1) % 3;
+        manager.discardAction = 0;
+        if (manager.session.policy != policy || manager.session.discardAction != 1) { cleanup(); return false; }
+        const auto ep = manager.session.epoch;
+        clock.currentPlaybackTime = 22.0f; manager.OnFrame();
+        manager.OnGameState("PAUSE_MENU_SWITCH");
+        playing.isPlaying = 0; manager.OnFrame();
+        manager.OnGameState("CMN_MENU");
+        manager.OnGameState("PlaylistSwitch");
+        int seen = -1, pol = -1, disp = -1, reason = -1;
+        const int expectedDisp = static_cast<int>(policy == 0 ? ObsDisposition::Keep : ObsDisposition::Discard);
+        if (!FindTerminalPacket(manager.outgoing, ep, seen, pol, disp, reason) ||
+            seen != 0 || pol != policy || disp != expectedDisp || reason != 1) {
+            cleanup(); return false;
+        }
+        // 下一首才使用新修改的策略。
+        manager.OnGameState("PVsel");
+        playing.isPlaying = 1;
+        manager.OnGameState("PV POST PROCESS TASK");
+        clock.currentPlaybackTime = 0.0f; manager.OnFrame();
+        clock.currentPlaybackTime = 0.1f; manager.OnFrame();
+        if (manager.session.policy != (policy + 1) % 3 || manager.session.discardAction != 0) { cleanup(); return false; }
+    }
+
+    // 3. 播放列表手动切歌（时钟仍在推进时 PVID 变化）：0/1保留、2弃片，endReason=2。
+    for (int policy = 0; policy <= 2; ++policy) {
+        selector.PVID = 249; selector.gameModeIndex = 0x0101;
+        playing.isPlaying = 1; info.Name = "切歌前";
+        ObsManager manager;
+        manager.initialized = manager.enabled = manager.autoRecord = true;
+        manager.pvRetentionPolicy = policy;
+        manager.OnGameState("PV POST PROCESS TASK");
+        clock.currentPlaybackTime = 0.0f; manager.OnFrame();
+        clock.currentPlaybackTime = 0.1f; manager.OnFrame();
+        const auto ep = manager.session.epoch;
+        clock.currentPlaybackTime = 35.0f; manager.OnFrame();
+        clock.currentPlaybackTime = 35.5f; manager.OnFrame();
+        selector.PVID = 253;
+        manager.OnFrame();
+        int seen = -1, pol = -1, disp = -1, reason = -1;
+        const int expectedDisp = static_cast<int>(policy == 2 ? ObsDisposition::Discard : ObsDisposition::Keep);
+        if (!FindTerminalPacket(manager.outgoing, ep, seen, pol, disp, reason) ||
+            seen != 0 || pol != policy || disp != expectedDisp || reason != 2) {
+            cleanup(); return false;
+        }
+    }
+
+    // 4. 播放列表自然播完切下一首（尾奏时钟停住 >=200ms 且仍在播放，随后 PVID 变化）：策略2也保留。
+    {
+        selector.PVID = 249; selector.gameModeIndex = 0x0101;
+        playing.isPlaying = 1; info.Name = "列表自然播完";
+        ObsManager manager;
+        manager.initialized = manager.enabled = manager.autoRecord = true;
+        manager.pvRetentionPolicy = 2;
+        manager.OnGameState("PV POST PROCESS TASK");
+        clock.currentPlaybackTime = 0.0f; manager.OnFrame();
+        clock.currentPlaybackTime = 0.1f; manager.OnFrame();
+        const auto ep = manager.session.epoch;
+        clock.currentPlaybackTime = 223.018f; manager.OnFrame();
+        manager.OnFrame();
+        Sleep(230);
+        manager.OnFrame();
+        selector.PVID = 253;
+        manager.OnFrame();
+        int seen = -1, pol = -1, disp = -1, reason = -1;
+        if (!FindTerminalPacket(manager.outgoing, ep, seen, pol, disp, reason) ||
+            seen != 1 || pol != 2 || disp != static_cast<int>(ObsDisposition::Keep) || reason != 0) {
+            cleanup(); return false;
+        }
+    }
+
+    // 5. 暂停菜单点「重开」（PAUSE_MENU_SWITCH -> CMN_MENU -> PV_WATCH -> PV_STAGE -> PV POST PROCESS TASK）：
+    // 视为手动中断(endReason=1)，策略1和2均弃片旧局，策略0保留；重开后建立新有效录像。
+    for (int policy = 0; policy <= 2; ++policy) {
+        selector.PVID = 249; selector.gameModeIndex = 0x0101;
+        playing.isPlaying = 1; info.Name = "暂停重开";
+        ObsManager manager;
+        manager.initialized = manager.enabled = manager.autoRecord = true;
+        manager.pvRetentionPolicy = policy;
+        manager.OnGameState("PV POST PROCESS TASK");
+        clock.currentPlaybackTime = 0.0f; manager.OnFrame();
+        clock.currentPlaybackTime = 0.1f; manager.OnFrame();
+        const auto ep = manager.session.epoch;
+        clock.currentPlaybackTime = 25.0f; manager.OnFrame();
+        manager.OnGameState("PAUSE_MENU_SWITCH");
+        playing.isPlaying = 0; manager.OnFrame();
+        manager.OnGameState("CMN_MENU");
+        manager.OnGameState("PV_WATCH");
+        manager.OnGameState("PV_STAGE");
+        int seen = -1, pol = -1, disp = -1, reason = -1;
+        const int expectedDisp = static_cast<int>(policy == 0 ? ObsDisposition::Keep : ObsDisposition::Discard);
+        if (!FindTerminalPacket(manager.outgoing, ep, seen, pol, disp, reason) ||
+            seen != 0 || pol != policy || disp != expectedDisp || reason != 1) {
+            cleanup(); return false;
+        }
+        manager.OnGameState("PV POST PROCESS TASK");
+        playing.isPlaying = 1;
+        clock.currentPlaybackTime = 0.0f; manager.OnFrame();
+        clock.currentPlaybackTime = 0.1f; manager.OnFrame();
+        if (!manager.session.active || manager.session.epoch == ep) { cleanup(); return false; }
+    }
+
+    cleanup();
+    return true;
+}
+
+// 首次默认打开面板；按 Ctrl+G 切换后自动保存 show_gui，重读恢复上次显隐状态。
+bool VerifyShowGuiPersistence() {
+    InitializeDllFilePath();
+    const auto cfgPath = FullPathInDllFolder(L"obs-tools.toml");
+    const bool hadBefore = std::filesystem::exists(cfgPath);
+    std::string backup;
+    if (hadBefore) {
+        std::ifstream in(cfgPath, std::ios::binary);
+        backup.assign((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    }
+    auto restore = [&] {
+        std::error_code ec;
+        if (hadBefore) {
+            std::ofstream out(cfgPath, std::ios::binary | std::ios::trunc);
+            out.write(backup.data(), backup.size());
+        } else {
+            std::filesystem::remove(cfgPath, ec);
+        }
+    };
+    {
+        std::error_code ec;
+        std::filesystem::remove(cfgPath, ec);
+    }
+    ObsManager first;
+    first.initialized = true;
+    first.Load();
+    if (!first.ShowGui()) { restore(); return false; }
+    first.SetShowGui(false);
+
+    ObsManager second;
+    second.initialized = true;
+    second.Load();
+    const bool ok = !second.ShowGui();
+    restore();
+    return ok;
+}
+
 int main() {
     SetConsoleOutputCP(CP_UTF8);
+    if (!VerifyShowGuiPersistence()) { puts("面板显隐自动记忆回归失败。"); return 19; }
+    puts("面板显隐记忆回归通过：首次默认显示，Ctrl+G 隐藏后自动保存并重读生效。");
     if (!VerifyLoadingRecording()) { puts("加载画面及无加载页重试回归失败。"); return 16; }
     puts("加载录制回归通过：PV/游戏、旧时钟/标题、初次音频不切片、无加载页重试及开关下一次生效。");
     if (!VerifyPvArmGate()) { puts("PV开播武装回归失败：中途开启或助手离线时不应录制。"); return 17; }
     puts("PV开播武装回归通过：助手离线、中途勾选均不补录半首。");
+    if (!VerifyPvRetentionPolicies()) { puts("PV 三种保留策略与自然结束/手动退出/列表切歌判定回归失败。"); return 18; }
+    puts("PV 保留策略回归通过：三种策略、单曲/列表自然播完、暂停手动退出、手动切歌与开局冻结。");
     if (!VerifyPublishChanges()) { puts("OBS 快照去重失败。"); return 12; }
     if (!VerifyRhythmAttempts()) { puts("打歌attempt与结算冻结回归失败。"); return 15; }
     std::filesystem::create_directories("artifacts/obs-single-end");

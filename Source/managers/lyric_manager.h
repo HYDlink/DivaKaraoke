@@ -165,6 +165,10 @@ public:
     bool visualWipePostprocessEnabled = false;
     // 仅离屏对照工具使用的阶段选择；游戏固定为P1+P2，不写入配置。
     int visualWipePreviewStage = 2;
+    // 在 pass_sprite 之前渲染歌词（位于谱面 Note 与 2D UI 下方）。
+    bool renderLyricsUnderNotes = true;
+    // 在离屏/游戏内部 RenderTarget 绘制时临时覆盖视口尺寸。
+    ImVec2 renderViewportOverride{ 0.0f, 0.0f };
     bool ktvPreviewEnabled;
 
     bool useExternalLyrics;
@@ -192,7 +196,9 @@ public:
     void OnLyricsEnd();
 
     void OnFrame();
-    void OnImGUI();
+    bool ShouldRenderKtvOverlay();
+    void DrawKtvOverlay(ImDrawList* drawList, const ImVec2& viewportSize);
+    void OnImGUI(bool drawOverlay = true);
 };
 
 // 首次使用时创建歌词管理器，避免 DLL 装载期构造 STL 容器。

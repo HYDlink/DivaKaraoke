@@ -428,7 +428,9 @@ const std::vector<KtvLineLayout>& LyricManager::GetRenderLayouts() {
 
 // 字体、装饰、安全区、分辨率或轨道位置改变时重新测量，其余帧直接复用几何。
 KtvLineGeometry LyricManager::GetRenderGeometry(const LyricLine& line, int lane) {
-	const ImVec2 viewport = ImGui::GetMainViewport()->Size;
+	const ImVec2 viewport = (renderViewportOverride.x > 0.0f && renderViewportOverride.y > 0.0f)
+		? renderViewportOverride
+		: ImGui::GetMainViewport()->Size;
 	const KtvGeometryStyle style = { FontManager_Inst.fontSize, FontManager_Inst.strokeSize,
 		FontManager_Inst.shadowOffset, lyricWindowOpacity > 0 ? 18.0f : 0.0f,
 		FontManager_Inst.lyricAtlasScale };
@@ -535,6 +537,7 @@ Config& LyricManager::FromConfig(Config& cfg) {
     audioCharacterTimingEnabled = cfg.audioCharacterTimingEnabled;
     miliKaraCharacterTimingEnabled = cfg.miliKaraCharacterTimingEnabled;
     visualWipePostprocessEnabled = cfg.visualWipePostprocessEnabled;
+	renderLyricsUnderNotes = cfg.renderLyricsUnderNotes;
 	ktvPreviewEnabled = cfg.ktvPreviewEnabled;
 	ImGui::GetStyle().WindowBorderSize = cfg.WindowBorderSize;
 	ImGui::GetStyle().WindowRounding = cfg.WindowRounding;
@@ -570,6 +573,7 @@ Config& LyricManager::ToConfig(Config& cfg) {
     cfg.audioCharacterTimingEnabled = audioCharacterTimingEnabled;
     cfg.miliKaraCharacterTimingEnabled = miliKaraCharacterTimingEnabled;
     cfg.visualWipePostprocessEnabled = visualWipePostprocessEnabled;
+	cfg.renderLyricsUnderNotes = renderLyricsUnderNotes;
 	cfg.ktvPreviewEnabled = ktvPreviewEnabled;
 	cfg.WindowBorderSize = ImGui::GetStyle().WindowBorderSize;
 	cfg.WindowRounding = ImGui::GetStyle().WindowRounding;
@@ -1003,7 +1007,53 @@ void LyricManager::OnFrame() {
 }
 
 /* Called by DX Hook's OnFrame. Do not override.*/
-void LyricManager::OnImGUI() {
+bool LyricManager::ShouldRenderKtvOverlay() {
+	return showLyrics && shouldShowLyrics() && FontManager_Inst.font != nullptr;
+}
+
+void LyricManager::DrawKtvOverlay(ImDrawList* drawList, const ImVec2& viewportSize) {
+	if (!drawList || viewportSize.x <= 0.0f || viewportSize.y <= 0.0f || !ShouldRenderKtvOverlay())
+		return;
+	const ImVec2 previousOverride = renderViewportOverride;
+	renderViewportOverride = viewportSize;
+	const long timestampMs = CurrentTimestampMs();
+	const LyricLine* current = FindCurrentActiveLyric(timestampMs);
+	const LyricLine* next = FindNextActiveLyric(timestampMs);
+	const std::vector<KtvLineLayout>& layouts = GetRenderLayouts();
+	if (next && !layouts.empty() && ShouldDrawKtvCountdown(current != nullptr, next->startMs - timestampMs)) {
+		const int nextLane = layouts[(size_t)(next - lyricTimeline.data())].lane;
+		const ImVec2 nextPosition = GetRuntimeKtvLineGeometry(*next, nextLane).position;
+		const float dotsX = GetKtvCountdownFirstX(nextPosition.x, viewportSize.x * ktvCurrentColumnX,
+			viewportSize.x * ktvNextColumnX, FontManager_Inst.lyricAtlasScale);
+		DrawGapCountdownDots(drawList, viewportSize, next->startMs - timestampMs,
+			dotsX / viewportSize.x, GetKtvCountdownRowY(nextLane, ktvCurrentRowY, ktvNextRowY),
+			ktvBeforeFillColor, FontManager_Inst.lyricAtlasScale);
+	}
+	// 每条歌词按自己的时间窗口绘制，不再在“当前句”变化时替换旧句或重置颜色。
+	if (useExternalLyrics) {
+		for (size_t index = 0; index < lyricTimeline.size(); index++) {
+			const LyricLine& line = lyricTimeline[index];
+			const KtvLineLayout& layout = layouts[index];
+			const float opacity = GetLyricFadeOpacity(timestampMs, layout.fadeInStartMs, line.endMs, layout.nextSameLaneStartMs);
+			if (opacity <= 0.0f) continue;
+			const bool constrained = characterTimingEnabled && line.displayTiming.ready;
+			const float progress = ktvWipeEnabled ? GetKtvWipeProgress(timestampMs,
+				constrained ? line.displayTiming.startMs : line.startMs,
+				constrained ? line.displayTiming.endMs : line.endMs) : 0.0f;
+			DrawKtvLine(drawList, line, layout.lane, progress, opacity, timestampMs);
+		}
+	}
+	// 只有没有真实歌词缓存时使用示例，长伴奏段不插入预览歌词。
+	if (ktvPreviewEnabled && (!useExternalLyrics || lyricTimeline.empty())) {
+		const LyricLine previewCurrent = { 0, 1, u8"ここから始まる歌", {} };
+		const LyricLine previewNext = { 0, 1, u8"やっぱ１番好き", {} };
+		DrawKtvLine(drawList, previewCurrent, 0, ktvWipeEnabled ? 0.56f : 0.0f, 1.0f);
+		DrawKtvLine(drawList, previewNext, 1, 0.0f, 1.0f);
+	}
+	renderViewportOverride = previousOverride;
+}
+
+void LyricManager::OnImGUI(bool drawOverlay) {
 	if (showGUI) {
 		ImGui::SetNextWindowBgAlpha(0.5);
 		ImGui::Begin("Lyric [Ctrl+G]");
@@ -1064,6 +1114,7 @@ void LyricManager::OnImGUI() {
 		ImGui::Checkbox("Show game lyrics", &showInternalLyrics);
 		ImGui::SameLine();
 		ImGui::Checkbox("Show lyrics", &showLyrics);
+		ImGui::Checkbox(u8"歌词置于谱面下方（实验）", &renderLyricsUnderNotes);
 		ImGui::Separator();
 		ImGui::Text("KTV Wipe Style");
 		ImGui::Checkbox("Enable left-to-right wipe", &ktvWipeEnabled);
@@ -1150,43 +1201,8 @@ void LyricManager::OnImGUI() {
 		SHOW_WINDOW_SAVE_SELECTOR;
 		ImGui::End();
 	}
-	if (showLyrics && shouldShowLyrics() && FontManager_Inst.font) {
-		const long timestampMs = CurrentTimestampMs();
-		ImDrawList* drawList = ImGui::GetForegroundDrawList();
-		const LyricLine* current = FindCurrentActiveLyric(timestampMs);
-		const LyricLine* next = FindNextActiveLyric(timestampMs);
-		const std::vector<KtvLineLayout>& layouts = GetRenderLayouts();
-		if (next && !layouts.empty() && ShouldDrawKtvCountdown(current != nullptr, next->startMs - timestampMs)) {
-			const int nextLane = layouts[(size_t)(next - lyricTimeline.data())].lane;
-			const ImVec2 viewport = ImGui::GetMainViewport()->Size;
-			const ImVec2 nextPosition = GetRuntimeKtvLineGeometry(*next, nextLane).position;
-			const float dotsX = GetKtvCountdownFirstX(nextPosition.x, viewport.x * ktvCurrentColumnX,
-				viewport.x * ktvNextColumnX, FontManager_Inst.lyricAtlasScale);
-			DrawGapCountdownDots(drawList, ImGui::GetMainViewport()->Size, next->startMs - timestampMs,
-				dotsX / viewport.x, GetKtvCountdownRowY(nextLane, ktvCurrentRowY, ktvNextRowY),
-				ktvBeforeFillColor, FontManager_Inst.lyricAtlasScale);
-		}
-		// 每条歌词按自己的时间窗口绘制，不再在“当前句”变化时替换旧句或重置颜色。
-		if (useExternalLyrics) {
-			for (size_t index = 0; index < lyricTimeline.size(); index++) {
-				const LyricLine& line = lyricTimeline[index];
-				const KtvLineLayout& layout = layouts[index];
-				const float opacity = GetLyricFadeOpacity(timestampMs, layout.fadeInStartMs, line.endMs, layout.nextSameLaneStartMs);
-				if (opacity <= 0.0f) continue;
-				const bool constrained = characterTimingEnabled && line.displayTiming.ready;
-                const float progress = ktvWipeEnabled ? GetKtvWipeProgress(timestampMs,
-                    constrained ? line.displayTiming.startMs : line.startMs,
-                    constrained ? line.displayTiming.endMs : line.endMs) : 0.0f;
-				DrawKtvLine(drawList, line, layout.lane, progress, opacity, timestampMs);
-			}
-		}
-		// 只有没有真实歌词缓存时使用示例，长伴奏段不插入预览歌词。
-		if (ktvPreviewEnabled && (!useExternalLyrics || lyricTimeline.empty())) {
-			const LyricLine previewCurrent = { 0, 1, u8"ここから始まる歌", {} };
-			const LyricLine previewNext = { 0, 1, u8"やっぱ１番好き", {} };
-			DrawKtvLine(drawList, previewCurrent, 0, ktvWipeEnabled ? 0.56f : 0.0f, 1.0f);
-			DrawKtvLine(drawList, previewNext, 1, 0.0f, 1.0f);
-		}
+	if (drawOverlay && ShouldRenderKtvOverlay()) {
+		DrawKtvOverlay(ImGui::GetForegroundDrawList(), ImGui::GetMainViewport()->Size);
 	}
 }
 // 延后歌词管理器的实际构造，确保它不在 Windows loader lock 内运行。
