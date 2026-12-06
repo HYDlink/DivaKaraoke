@@ -53,40 +53,32 @@ timing.tsv v3在v1/v2基础上增加mouth_lead_proxy，生产加载器只允许�
 ## 运行时流程
 
 ```text
-DivaModLoader
-  → MMFreeLyrics DLL（D3DInit / Init / OnFrame）
-    → 游戏签名扫描与 Detours hooks
-      → PVID、PV 生命周期、播放状态与播放时间
-        → LyricManager
-          → 项目自有 LyricLine 时间线
-            → KTV 显示状态（当前句 / 下一句 / 空白区）
-              → ImGui 前景绘制列表
-                → DX11 绘制
+DivaModLoader → DivaKaraoke.dll
+  → Init / D3DInit / OnFrame
+  → 已有游戏签名、状态与播放时钟
+  → LyricManager / FontManager
+  → ImGui / DX11 双轨歌词与设置面板
 ```
 
-当 DivaModLoader 根配置包含 `priority` 时，`MMFreeLyrics` 必须出现在该数组中；本机验证将其置于首位。该项是加载条件，不是歌词内容的渲染优先级。
+运行层读取 Mod 目录中的 `freelyrics.toml`、SRT、Ruby 与歌手 TSV。旁路缺失时使用明确回退，不从任意邻曲继承状态。字体使用 ImGui 内置 stb 后端。
 
-## 重要模块
+伴奏管理器控制已有音频声道；OBS 管理器只通过有界快照通知独立 Helper。网络、认证与 OBS 请求留在 Helper 中，不放入游戏帧回调。
 
-- `Source/mod.cpp`：DivaModLoader 导出、游戏 hooks、DX11/ImGui 帧入口。
-- `Source/globals.h`：逆向得到的游戏结构体；包含 `PvSelector::PVID` 与 `DivaPlaybackStatus::currentPlaybackTime`。
-- `Source/managers/lyric_manager.*`：外部 SRT 加载、歌词状态、当前行选择、PV 生命周期与歌词 Overlay。
-- `Source/managers/font_manager.*`：FreeType 字体图集、填充、描边、阴影与字体 UI。
-- `Source/utils/config.*`：持久化配置。
+## 离线工具层
 
-## 当前歌词数据流
+`export_lyrics.py` 复用已有游戏资料、FarcPack 和 opcode 表，输出项目自有缓存。正文、读音和歌手数据由清单及哈希绑定；先完整预检，再安装。失败保留旧成功结果，用户修改过的文件不被静默覆盖。
 
-```text
-待验证正式目标：原版 PVID → 原版 DSC 时间/歌词事件 + 原版 `pv_db.txt` 歌词文本
-             → `LyricLine` → 完整行级 KTV 时间线
-             → 当前句 / 下一句 / 空白区 / 整句ワイプ
+`local_environment.py` 只读取有限路径字段。优先级为显式参数、选定本地配置、公开的相对路径缺省；不根据维护者的设备目录识别数据来源。来源清单须与配置中的游戏目录绑定。
 
-后备路径：外部 `lyrics/PV###.srt` → SubtitleParser → `LyricLine`。
+`run_local_tools.py` 是日常入口。只有显式选择安装或应用操作才传入安装目标；普通导出不会因为配置里存在 `install_dir` 就写游戏。
 
-降级显示：游戏原生歌词 hook → 当前日文文本 / 歌词索引 → 仅当前句显示。
-```
+## 文档与本地上下文
 
-重建基线使用公开 `simple-yet-powerful-srt-subtitle-parser-cpp` 的固定提交 `38dd4def3eda841d1cb7cf6964a10fd8dbca22f7`。公开 parser 缺少私有 fork 的静态时间戳帮助函数，`LyricManager` 直接以 `SubtitleItem::getStartTime()`、`getEndTime()` 和 `getText()` 选择当前行。
+- `README.md` 和用户指南描述当前如何使用。
+- `docs/specs` 描述当前行为约束；架构与持久决策独立维护。
+- `docs/STATUS.md`、`PLAN.md`、`CURRENT_HANDOFF.md` 只保存精简的当前状态，不作为追加日志。
+- `.local/environment.toml` 与 `.local/agent-notes.md` 保存设备上下文，不提交 Git。
+- `docs/archive` 保存去标识的历史研究，按需读取；原始设备记录另存本地历史备份与 Git 历史。
 
 项目不再使用临时英文 Spike；该 Spike 的历史游戏内验证仍可证明 DLL、hook、D3D/ImGui 与模组加载链路可用。当前代码采集原生当前歌词，作为降级显示；其反应式特性不等于底层 PV 数据没有未来信息。原版 PV276 已证明 DSC + `pv_db.txt` 能得到完整未来行序列（见 `docs/research/pv276-native-lyric-evidence.md`），但尚未接入运行时；在其离线 JSON 与游戏三点同步验证完成前，不调整运行时默认选择或增加新的逆向 hook。SRT 仍保留为后备。
 

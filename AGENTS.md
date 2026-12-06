@@ -1,27 +1,39 @@
-# 开发协作指南
+# 开发协作规则
 
-## 启动流程
+## 开始任务
 
-每次开发会话开始时，依次执行：
+1. 阅读精简的 `docs/STATUS.md` 与 `docs/PLAN.md`。
+2. 阅读 `docs/CURRENT_HANDOFF.md`；按当前任务选择架构、规格或用户指南。
+3. 如果存在，读取 `.local/environment.toml` 和 `.local/agent-notes.md`。这些是当前设备的私有上下文，不能复制到公共文档。
+4. 检查 `git status`。只在需要历史依据时检索 `docs/archive`，禁止默认全量加载旧记录。
 
-1. 阅读 `docs/STATUS.md`。
-2. 阅读 `docs/PLAN.md`。
-3. 阅读与当前任务相关的 `docs/ARCHITECTURE.md` 章节。
-4. 进行架构或产品决策时阅读 `docs/DECISIONS.md`。
-5. 仅在需要历史证据时阅读 `docs/research/` 下的研究文档。
-6. 检查 `git status`。
+## 本地环境
 
-## 当前交接：原版原生歌词 M0（最高优先级）
+- 所有真实游戏、提取、录制和工具安装目录进入 `.local`。模板是 `config/local.example.toml`，不可提交填写后的个人副本。
+- 日常歌词入口使用 `scripts/run_local_tools.py`；直接工具的显式命令行参数优先。
+- 没有配置时不能猜测维护者目录，不能把旧来源清单静默用于另一份游戏。
+- OBS 密码等认证只放工具自己的忽略配置，不放环境模板、日志或公共示例。
+- 除非任务明确要求部署或验证，不写游戏目录。当前发布维护不得自动降级另一开发工作区的游戏安装。
 
-完成启动流程后，必须阅读 `docs/CURRENT_HANDOFF.md`。该文件是当前工作的权威交接入口；若它与较早的研究笔记表述不同，以该文件为准。
+## 实现与验证
 
-原版基础包数据 M0 已用 PV276 完成 **LOGIC VERIFIED**：`pv_276_normal.dsc` 的完整 `TIME + LYRIC ID` 序列已与 `pv_276.lyric.001–050` 对应。用户的实际目标 PV424 属于官方 DLC：其文本在 `diva_dlc00_region/.../mdata_pv_db.txt`，且该表指向 `pv_424_{easy,normal,hard,extreme}.dsc`。下一项最小任务是用已有 FARC Pack/MM+ CPK 提取能力从 DLC CPK 定向提取 PV424 的 DSC；不得自行写 CPK 提取器。详细证据见 `docs/research/pv276-native-lyric-evidence.md`。
+- 选择可独立验证的最小任务，不因文档或工具改动重构运行层。
+- 新增方法添加中文注释，源码使用 UTF-8，工具控制台输出中文。
+- 优先逻辑检查，再做预览和必要的游戏集成；无法验证时明确 NOT VERIFIED 或 IN-GAME VERIFICATION REQUIRED。
+- 不自行重写 CPK 提取器或从零实现未知 DSC 解析器，不无故修改游戏签名、结构体偏移、Hook 或加载生命周期。
+- 游戏内验收所需部署按既有备份、统一构建及 SHA-256 核对执行；正在运行时不替换后声称已加载，不擅自结束游戏。
 
-不得自行实现 CPK 提取器、猜测二进制 `pv_db` 或从零写 DSC opcode parser；不得把 X Song Pack、F2nd 或其 `mod_pv_db` 作为主验证路径；不得做全曲扫描、通用数据库框架、运行时新 hook、正式 KTV 或 SRT 扩展。仅 PV424 官方 DLC 资料已获准进入当前范围；外部 SRT 只保留为后备。
+## 文档边界
 
-## 本机游戏路径
+- README 及用户指南只写当前使用方法、前提和实际限制，不加入研发对话、个人设备、测试哈希或排错流水。
+- STATUS、PLAN 各以约60行以内为目标，交接约40行以内；完成任务后修改现状，不不断前插日期段落。详细过程进入 `.local/reports` 或 artifacts。
+- 架构只记录当前系统结构；DECISIONS只记录持久决策；当前行为规格放 `docs/specs`。
+- 有价值的旧研究归档并标明用途，不从用户操作入口直接链接到旧验收记录。公开归档不得保留个人绝对路径。
+- 任务完成前检查 README 的链接目标是否真的面向使用者，检查公共文件是否混入 `.local`、实际目录或认证信息。
+- 玩家安装包只收录明确列出的用户文档和日常工具，不递归收集全部 docs/scripts。
+- 未获明确要求不引入新流程框架。使用 OpenSpec 等工具也不能取代上述边界。
 
-用于本机构建产物部署、原始 Mod 加载验证和后续游戏内验证的 Project DIVA Mega Mix+ 安装目录为：
+## Python交付
 
 `E:\SteamLibrary\steamapps\common\Hatsune Miku Project DIVA Mega Mix Plus`
 
